@@ -65,23 +65,24 @@ AI 客户端再加载 [`skills/rimworld-modding/SKILL.md`](skills/rimworld-moddi
 
 MCP 共 8 个工具：`rim_status`、`rim_sources`、`rim_search`、`rim_read_source`、`rim_effective_def`、`rim_uses`、`rim_used_by`、`rim_inheritors`。
 
-## 本地 Mod 看板（给人看）
+## 本地菜单与实时看板
 
-静态快照（生成后双击打开 HTML）：
+双击仓库根目录的 [`rimcp.cmd`](rimcp.cmd)：
+
+- 全量构建（`pack`，重建基础库并预热）
+- 增量更新单个 Mod 的 XML（`update-mod`）
+- 仅重建基础索引（`build`，不预热）
+- 启动实时看板
+- 选择并保存游戏目录、本地 Mod 目录、创意工坊目录和 `ModsConfig.xml`
+
+实时看板在本机 `127.0.0.1` 打开（默认从 5188 起自动找可用端口），自动刷新，只读：
 
 ```powershell
 & $exe mods --db ".\data\rimworld_base.db" --overlay ".\data\rimworld_local.db" `
-  --html ".\data\mods.html"
+  --serve --open
 ```
 
-实时查看（本机 `127.0.0.1` 页面，自动刷新，只读）：
-
-```powershell
-& $exe mods --db ".\data\rimworld_base.db" --overlay ".\data\rimworld_local.db" `
-  --serve --port 5188 --interval 5 --open
-```
-
-看板显示每个已收录 Mod 的版本、启用状态、更新/格式状态和预览图；预览图直接读取 Mod 的 `About` 目录，不复制保存。实时模式不会更新 Mod 或索引；版本历史只在手动运行 `mods` 或点击“记录当前版本”时写入本地 `mods-history.json`。看板不访问 Steam，只查看本机文件变化。
+也可以用 `--game`、`--local-mods`、`--workshop`、`--mods-config` 指定目录。看板会显示已收录的原版、DLC 和 Mod（包括版本、启用状态、更新/格式状态与 About 预览图）；预览图直接读取目录，不复制保存。实时页不会更新 Mod 或索引；版本历史只在手动运行 `mods` 或点击“记录当前版本”时写入本地 `mods-history.json`。看板不访问 Steam，只查看本机文件变化。
 
 ## 其他常用命令
 

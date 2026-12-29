@@ -79,11 +79,13 @@ public static class ModStatusInspector
         if (!string.IsNullOrWhiteSpace(workshop)) workshop = Path.GetFullPath(workshop);
         string targetVersion = store.GetMeta("target_version") ?? string.Empty;
         var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var resolver = new SourceResolver();
+        GameInstallation? inst = null;
         if (File.Exists(modsConfig))
         {
             try
             {
-                var inst = new SourceResolver().ReadModsConfig(modsConfig, gameDir);
+                inst = resolver.ReadModsConfig(modsConfig, gameDir);
                 targetVersion = inst.TargetVersion;
                 foreach (string id in inst.ActivePackageIds) active.Add(id);
             }
@@ -102,20 +104,93 @@ public static class ModStatusInspector
                 catch { }
             }
         }
+        inst ??= new GameInstallation
+        {
+            GameDir = gameDir,
+            GameVersionFull = targetVersion,
+            TargetVersion = targetVersion,
+            ActivePackageIds = active.ToList(),
+        };
+
+        // Resolve current sources from the selected game/Mods/workshop directories
+        // every scan, so changing directories in the launcher takes effect without
+        // rebuilding the catalog. Catalog rows supply the baseline hashes.
+        string localRoot = localMods;
+        string? singleLocal = null;
+        if (Directory.Exists(localMods) && SourceResolver.FindAbout(localMods) is not null)
+        {
+            singleLocal = localMods;
+            localRoot = Path.GetDirectoryName(localMods) ?? localMods;
+        }
+        string? workshopRoot = string.IsNullOrWhiteSpace(workshop) ? null : workshop;
+        string? singleWorkshop = null;
+        if (workshopRoot is not null && Directory.Exists(workshopRoot) && SourceResolver.FindAbout(workshopRoot) is not null)
+        {
+            singleWorkshop = workshopRoot;
+            workshopRoot = Path.GetDirectoryName(workshopRoot) ?? workshopRoot;
+        }
+        var packages = resolver.DiscoverPackages(gameDir, localRoot, workshopRoot);
+        if (singleLocal is not null)
+        {
+            foreach (string key in packages.Where(kv => kv.Value.Kind == "local_mod"
+                         && !SamePath(kv.Value.RootPath, singleLocal)).Select(kv => kv.Key).ToList())
+                packages.Remove(key);
+        }
+        if (singleWorkshop is not null)
+        {
+            foreach (string key in packages.Where(kv => kv.Value.Kind == "workshop_mod"
+                         && !SamePath(kv.Value.RootPath, singleWorkshop)).Select(kv => kv.Key).ToList())
+                packages.Remove(key);
+        }
 
         var allSources = store.ListSources();
-        var modSources = allSources
-            .Where(s => s.Kind.Equals("local_mod", StringComparison.OrdinalIgnoreCase)
+        var catalogSources = allSources
+            .Where(s => s.Kind.Equals("official", StringComparison.OrdinalIgnoreCase)
+                        || s.Kind.Equals("local_mod", StringComparison.OrdinalIgnoreCase)
                         || s.Kind.Equals("workshop_mod", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        var allDbFiles = modSources.ToDictionary(s => s.SourceId, s => store.GetFiles(s.SourceId), StringComparer.OrdinalIgnoreCase);
+            .ToList();
+        var allDbFiles = catalogSources.ToDictionary(s => s.SourceId, s => store.GetFiles(s.SourceId), StringComparer.OrdinalIgnoreCase);
+        var wanted = new HashSet<string>(active, StringComparer.OrdinalIgnoreCase);
+        foreach (var pkg in packages.Values)
+        {
+            if (pkg.Kind == "official" && !string.IsNullOrWhiteSpace(pkg.PackageId))
+                wanted.Add(pkg.PackageId);
+        }
+        if (singleLocal is not null)
+        {
+            var single = packages.Values.FirstOrDefault(p => p.Kind == "local_mod");
+            if (single is not null) wanted.Add(single.PackageId);
+        }
+        if (singleWorkshop is not null)
+        {
+            var single = packages.Values.FirstOrDefault(p => p.Kind == "workshop_mod");
+            if (single is not null) wanted.Add(single.PackageId);
+        }
+        foreach (var src in catalogSources)
+        {
+            string? id = src.PackageId ?? src.SourceId;
+            if (!string.IsNullOrWhiteSpace(id)) wanted.Add(id);
+        }
+        var extraPackageIds = wanted.Where(id => !active.Contains(id)).ToList();
+        var resolved = resolver.Resolve(inst, packages, includeGameAssembly: false, extraPackageIds)
+            .Where(r => r.Source.Kind is "official" or "local_mod" or "workshop_mod")
+            .OrderBy(r => r.Source.Kind.Equals("official", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(r => r.Source.SourceId.Equals("Ludeon.RimWorld", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(r => r.Source.SourceId, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         bool codeIndexed = string.Equals(store.GetMeta("mod_code_indexed"), "true", StringComparison.OrdinalIgnoreCase)
             || allDbFiles.Values.Any(list => list.Any(f => f.Kind is "dll" or "source"));
 
         var mods = new List<ModStatusEntry>();
-        foreach (var src in modSources)
+        foreach (var rs in resolved)
         {
-            mods.Add(InspectSource(src, allDbFiles[src.SourceId], codeIndexed, active, targetVersion));
+            var s = rs.Source;
+            bool hasBaseline = allDbFiles.TryGetValue(s.SourceId, out var dbFiles);
+            dbFiles ??= new List<ModFileRow>();
+            var info = new SourceInfoRow(s.SourceId, s.Kind, s.PackageId, s.Name, s.Version, s.RootPath,
+                s.GameVersion, s.SelectionBasis, s.SelectedFolders, s.Warnings, s.Status, 0, 0, "");
+            mods.Add(InspectSource(info, dbFiles, codeIndexed, active, targetVersion, hasBaseline));
         }
 
         return new ModsStatusReport(
@@ -129,10 +204,16 @@ public static class ModStatusInspector
             mods);
     }
 
+    private static bool SamePath(string a, string b)
+        => string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
+
     private static ModStatusEntry InspectSource(SourceInfoRow src, List<ModFileRow> dbFiles, bool codeIndexed,
-        HashSet<string> active, string targetVersion)
+        HashSet<string> active, string targetVersion, bool hasBaseline = true)
     {
         string root = src.RootPath;
+        bool isOfficial = src.Kind.Equals("official", StringComparison.OrdinalIgnoreCase);
         string? indexedVersion = src.Version;
         string? currentVersion = null;
         bool enabled = active.Contains(src.SourceId)
@@ -141,6 +222,8 @@ public static class ModStatusInspector
         var errors = new List<string>();
         var warnings = new List<string>();
         var notes = new List<string>();
+        if (!hasBaseline)
+            notes.Add("not indexed in the local catalog yet; current files are shown as added");
 
         var xmlDb = dbFiles.Where(f => f.Kind.Equals("xml", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(f => f.RelPath, StringComparer.OrdinalIgnoreCase);
@@ -185,7 +268,7 @@ public static class ModStatusInspector
 
         // ----- current Mod DLLs / raw source files -----
         ModCodeFiles codeFiles;
-        try { codeFiles = ModCodeCollector.Collect(root, src.SelectedFolders); }
+        try { codeFiles = isOfficial ? new ModCodeFiles(Array.Empty<string>(), Array.Empty<string>()) : ModCodeCollector.Collect(root, src.SelectedFolders); }
         catch (Exception ex) { codeFiles = new ModCodeFiles(Array.Empty<string>(), Array.Empty<string>()); errors.Add("Mod code scan failed: " + ex.Message); }
         var currentCode = new Dictionary<string, (string Kind, string Full)>(StringComparer.OrdinalIgnoreCase);
         foreach (string dll in codeFiles.DllPaths) currentCode[Rel(root, dll)] = ("dll", dll);
@@ -206,14 +289,14 @@ public static class ModStatusInspector
             foreach (var deleted in codeDb.Values.Where(f => !currentCode.ContainsKey(f.RelPath)).OrderBy(f => f.RelPath, StringComparer.OrdinalIgnoreCase))
                 changes.Add(new ModFileChange(deleted.Kind, "deleted", deleted.RelPath, null));
         }
-        else
+        else if (!isOfficial)
         {
             notes.Add("mod code not indexed; rebuild/pack with --include-mod-code to track DLL/source changes");
         }
 
         // ----- About.xml / package metadata & supported versions -----
         XElement? aboutRoot = null;
-        string? aboutPath = SourceResolver.FindAbout(root);
+        string? aboutPath = FindSourceAbout(root, src.SelectedFolders, isOfficial);
         if (aboutPath is null) errors.Add("About/About.xml missing");
         else
         {
@@ -232,7 +315,7 @@ public static class ModStatusInspector
             // RimWorld's About.xml manifest uses <modVersion>; some mods still
             // carry a legacy <version> element, so accept that only as fallback.
             string? ver = XmlUtil.ChildValue(aboutRoot, "modVersion") ?? XmlUtil.ChildValue(aboutRoot, "version");
-            currentVersion = ver;
+            currentVersion = isOfficial ? null : ver;
             if (string.IsNullOrWhiteSpace(pkg)) errors.Add("About.xml: packageId missing");
             else
             {
@@ -240,22 +323,25 @@ public static class ModStatusInspector
                     warnings.Add($"About.xml packageId '{pkg}' differs from indexed '{src.PackageId ?? src.SourceId}'");
                 if (pkg.Any(char.IsWhiteSpace)) errors.Add($"About.xml packageId contains whitespace: '{pkg}'");
             }
-            if (string.IsNullOrWhiteSpace(name)) errors.Add("About.xml: name missing");
-            else if (!string.Equals(name, src.Name, StringComparison.Ordinal))
-                changes.Add(new ModFileChange("metadata", "name", "About/About.xml", $"{src.Name} -> {name}"));
-            if (!string.IsNullOrWhiteSpace(ver) && !string.Equals(ver, src.Version, StringComparison.Ordinal))
-                changes.Add(new ModFileChange("metadata", "version", "About/About.xml", $"{src.Version ?? "?"} -> {ver}"));
-            var sv = XmlUtil.Child(aboutRoot, "supportedVersions")?.Elements()
-                .Select(e => e.Value.Trim()).Where(v => v.Length > 0).ToList() ?? new List<string>();
-            if (sv.Count == 0) warnings.Add("About.xml: supportedVersions is missing or empty");
-            else if (!string.IsNullOrWhiteSpace(targetVersion) && !sv.Contains(targetVersion, StringComparer.OrdinalIgnoreCase))
-                warnings.Add($"supportedVersions does not include target {targetVersion} (shown as possibly unsupported by the game)");
+            if (!isOfficial)
+            {
+                if (string.IsNullOrWhiteSpace(name)) errors.Add("About.xml: name missing");
+                else if (!string.Equals(name, src.Name, StringComparison.Ordinal))
+                    changes.Add(new ModFileChange("metadata", "name", "About/About.xml", $"{src.Name} -> {name}"));
+                if (!string.IsNullOrWhiteSpace(ver) && !string.Equals(ver, src.Version, StringComparison.Ordinal))
+                    changes.Add(new ModFileChange("metadata", "version", "About/About.xml", $"{src.Version ?? "?"} -> {ver}"));
+                var sv = XmlUtil.Child(aboutRoot, "supportedVersions")?.Elements()
+                    .Select(e => e.Value.Trim()).Where(v => v.Length > 0).ToList() ?? new List<string>();
+                if (sv.Count == 0) warnings.Add("About.xml: supportedVersions is missing or empty");
+                else if (!string.IsNullOrWhiteSpace(targetVersion) && !sv.Contains(targetVersion, StringComparer.OrdinalIgnoreCase))
+                    warnings.Add($"supportedVersions does not include target {targetVersion} (shown as possibly unsupported by the game)");
+            }
         }
-        string? imagePath = FindAboutImage(root);
+        string? imagePath = aboutPath is null ? null : FindAboutImage(aboutPath);
 
         // ----- LoadFolders.xml + selected folders -----
         string loadFolders = Path.Combine(root, "LoadFolders.xml");
-        if (File.Exists(loadFolders))
+        if (!isOfficial && File.Exists(loadFolders))
         {
             try
             {
@@ -290,7 +376,7 @@ public static class ModStatusInspector
                 else if (rn.Equals("Patch", StringComparison.OrdinalIgnoreCase))
                 {
                     int ops = r.Elements().Count(e => e.Name.LocalName.Equals("Operation", StringComparison.OrdinalIgnoreCase));
-                    if (ops == 0) warnings.Add($"{kv.Key}: <Patch> contains no Operation elements");
+                    if (ops == 0 && !isOfficial) warnings.Add($"{kv.Key}: <Patch> contains no Operation elements");
                 }
                 else
                 {
@@ -336,10 +422,22 @@ public static class ModStatusInspector
     private static string Rel(string root, string full)
         => Path.GetRelativePath(root, full).Replace('\\', '/');
 
-    private static string? FindAboutImage(string root)
+    private static string? FindSourceAbout(string root, IReadOnlyList<string> selectedFolders, bool isOfficial)
     {
-        string? aboutPath = SourceResolver.FindAbout(root);
-        if (aboutPath is null) return null;
+        if (!isOfficial) return SourceResolver.FindAbout(root);
+        foreach (string folder in selectedFolders)
+        {
+            string dir = string.IsNullOrWhiteSpace(folder) || folder == "."
+                ? root
+                : Path.Combine(root, folder.Replace('/', Path.DirectorySeparatorChar));
+            string? about = SourceResolver.FindAbout(dir);
+            if (about is not null) return about;
+        }
+        return null;
+    }
+
+    private static string? FindAboutImage(string aboutPath)
+    {
         string? dir = Path.GetDirectoryName(aboutPath);
         if (dir is null || !Directory.Exists(dir)) return null;
         string[] candidates =

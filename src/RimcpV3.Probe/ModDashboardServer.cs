@@ -23,7 +23,7 @@ public static class ModDashboardServer
     public static int Run(CatalogStore store, ModStatusOptions options, string historyPath,
         int port, int intervalSeconds, bool openBrowser)
     {
-        if (port < 1 || port > 65535) throw new ArgumentException("--port must be between 1 and 65535.");
+        if (port < 0 || port > 65535) throw new ArgumentException("--port must be 0 (auto) or between 1 and 65535.");
         if (intervalSeconds < 1) throw new ArgumentException("--interval must be at least 1 second.");
 
         var gate = new object();
@@ -35,20 +35,40 @@ public static class ModDashboardServer
         ScanAndCache(store, options, historyPath, state, scanLock, gate,
             recordHistory: false, CancellationToken.None).GetAwaiter().GetResult();
 
-        var listener = new TcpListener(IPAddress.Loopback, port);
-        try
+        TcpListener? listener = null;
+        int actualPort = port;
+        if (port == 0)
         {
-            listener.Start();
+            for (int candidatePort = 5188; candidatePort <= 5217; candidatePort++)
+            {
+                var candidate = new TcpListener(IPAddress.Loopback, candidatePort);
+                try
+                {
+                    candidate.Start();
+                    listener = candidate;
+                    actualPort = candidatePort;
+                    break;
+                }
+                catch (SocketException) { /* try the next localhost port */ }
+            }
+            if (listener is null)
+                throw new InvalidOperationException("Cannot listen on any localhost port from 5188 to 5217.");
         }
-        catch (SocketException ex)
+        else
         {
-            throw new InvalidOperationException($"Cannot listen on http://127.0.0.1:{port}/: {ex.Message}");
+            listener = new TcpListener(IPAddress.Loopback, port);
+            try { listener.Start(); }
+            catch (SocketException ex)
+            {
+                throw new InvalidOperationException($"Cannot listen on http://127.0.0.1:{port}/: {ex.Message}");
+            }
         }
 
-        string url = $"http://127.0.0.1:{port}/";
+        string url = $"http://127.0.0.1:{actualPort}/";
         Console.Error.WriteLine($"mods live dashboard: {url}");
         Console.Error.WriteLine($"scan interval: {intervalSeconds}s; history file: {historyPath} (manual recording only)");
         Console.Error.WriteLine("press Ctrl+C to stop");
+        Console.WriteLine(url);
         if (openBrowser)
         {
             try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
@@ -161,8 +181,8 @@ public static class ModDashboardServer
                     string html;
                     lock (gate)
                     {
-                        html = ModDashboardRenderer.RenderHtml(state.Report, state.History, live: true,
-                            refreshSeconds: intervalSeconds, historyPath: historyPath);
+                    html = ModDashboardRenderer.RenderHtml(state.Report, state.History,
+                        intervalSeconds, historyPath);
                     }
                     await WriteTextAsync(stream, 200, "text/html; charset=utf-8", html, headOnly);
                     return;
@@ -173,7 +193,7 @@ public static class ModDashboardServer
                     string stamp;
                     lock (gate)
                     {
-                        html = ModDashboardRenderer.RenderFragment(state.Report, state.History, live: true);
+                        html = ModDashboardRenderer.RenderFragment(state.Report, state.History);
                         stamp = state.Report.GeneratedAt;
                     }
                     await WriteTextAsync(stream, 200, "text/html; charset=utf-8", html, headOnly,

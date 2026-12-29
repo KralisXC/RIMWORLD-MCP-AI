@@ -59,9 +59,9 @@ internal static class Program
           pack        build + built-in batch decompile/hydrate in one command
                       --db <base.db> --game <dir> [--overlay <local.db>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--include-mods id1,id2] [--include-engine] [--include-mod-code] [--include-nested] [--include-cross-graph] [--from-dll <path>] [--out <json>]
           stats       --db <file> [--overlay <local.db>] [--out <json>]
-          mods        --db <file> [--overlay <local.db>] [--game <dir>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--html <report.html>] [--out <json>] [--history <json>] [--serve] [--port 5188] [--interval 5] [--open]
-                      scan indexed mods: file updates vs catalog, enabled state, format checks, About images, local version history;
-                      --serve starts a human-facing localhost live dashboard (read-only; history recorded only on manual click)
+          mods        --db <file> [--overlay <local.db>] [--game <dir>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--history <json>] [--serve] [--port 0] [--interval 5] [--open]
+                      scan indexed original/DLC/mods, check local updates and formats; without --serve write a manual history snapshot;
+                      --serve starts the human-facing localhost live dashboard (read-only; history written only on manual click/record)
           sources     --db <file> [--overlay <local.db>] [--package <id>] [--out <json>]
           search      --db <file> [--overlay <local.db>] --query <text> [--limit 10] [--kind csharp|xml|field|def|patch|type] [--source <id>] [--workspace <file>] [--out <json>]
           read        --db <file> [--overlay <local.db>] --ref <symbol ref> [--out <json>]
@@ -664,30 +664,25 @@ internal static class Program
         string historyPath = ResolveModHistoryPath(o, store);
         if (o.Flag("serve"))
         {
-            int port = o.GetInt("port", 5188);
+            int port = o.GetInt("port", 0);
             int interval = o.GetInt("interval", 5);
             return ModDashboardServer.Run(store, options, historyPath, port, interval, o.Flag("open"));
         }
         var report = ModStatusInspector.Inspect(store, options);
         var history = ModHistoryStore.Load(historyPath);
+        bool historyChanged = false;
         try
         {
-            if (ModHistoryStore.Apply(history, report)) ModHistoryStore.Save(historyPath, history);
+            historyChanged = ModHistoryStore.Apply(history, report);
+            if (historyChanged) ModHistoryStore.Save(historyPath, history);
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"warning: could not write history {historyPath}: {ex.Message}");
         }
-        string? html = o.Optional("html");
-        if (!string.IsNullOrWhiteSpace(html))
-        {
-            string full = Path.GetFullPath(html);
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, ModDashboardRenderer.RenderHtml(report, history, live: false,
-                historyPath: historyPath), new UTF8Encoding(false));
-            Console.Error.WriteLine($"wrote {full}");
-        }
-        Emit(report, o.Optional("out"));
+        Console.WriteLine($"sources={report.ModCount} enabled={report.EnabledCount} updated={report.UpdatedCount} upToDate={report.UpToDateCount} formatIssues={report.FormatIssueCount}");
+        Console.WriteLine($"history: {historyPath} ({(historyChanged ? "new snapshot recorded" : "unchanged")})");
+        Console.WriteLine("run with --serve to open the live dashboard; history is recorded manually there with the record button.");
         return 0;
     }
 

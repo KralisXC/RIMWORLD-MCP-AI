@@ -4,16 +4,31 @@ using System.Text;
 namespace RimcpV3.Probe;
 
 /// <summary>
-/// Human-facing dashboard rendering for both the static mods.html snapshot and
-/// the live local HTTP view. Images are read directly from each mod's About
-/// folder (Preview.* / ModIcon.* / Icon.*); nothing is copied or cached.
+/// Human-facing live dashboard rendering. It is served only by
+/// ModDashboardServer on localhost; images are streamed directly from each
+/// source's About folder (Preview.* / ModIcon.* / Icon.*), with no copying.
 /// </summary>
 public static class ModDashboardRenderer
 {
     private static string H(string? s) => WebUtility.HtmlEncode(s ?? string.Empty);
 
-    public static string RenderHtml(ModsStatusReport report, ModHistoryFile? history = null,
-        bool live = false, int refreshSeconds = 5, string? historyPath = null)
+    private static string DisplayName(ModStatusEntry m)
+    {
+        if (!m.Kind.Equals("official", StringComparison.OrdinalIgnoreCase)) return m.Name;
+        return m.SourceId.ToLowerInvariant() switch
+        {
+            "ludeon.rimworld" => "RimWorld 原版（Core）",
+            "ludeon.rimworld.royalty" => "Royalty DLC",
+            "ludeon.rimworld.ideology" => "Ideology DLC",
+            "ludeon.rimworld.biotech" => "Biotech DLC",
+            "ludeon.rimworld.anomaly" => "Anomaly DLC",
+            "ludeon.rimworld.odyssey" => "Odyssey DLC",
+            _ => m.Name,
+        };
+    }
+
+    public static string RenderHtml(ModsStatusReport report, ModHistoryFile? history,
+        int refreshSeconds, string? historyPath)
     {
         var sb = new StringBuilder(65536);
         sb.AppendLine("<!doctype html>");
@@ -62,174 +77,122 @@ public static class ModDashboardRenderer
         .err { color:var(--bad); } .warn { color:var(--warn); } .muted { color:var(--muted); }
         """);
         sb.AppendLine("</style></head><body>");
-        if (live)
-        {
-            sb.AppendLine("<div class=\"head\"><h1>RimCP v3 · Mod 状态看板</h1><span id=\"live\" class=\"live wait\">连接中…</span><button id=\"record\" class=\"btn\" title=\"手动把当前状态追加到本地版本记录\">记录当前版本</button></div>");
-            sb.Append("<div class=\"sub\">实时查看本机状态 · 每 ").Append(refreshSeconds).Append(" 秒刷新 · 最近扫描 <span id=\"stamp\">")
-                .Append(H(report.GeneratedAt)).Append("</span> · 目标版本 ").Append(H(report.TargetVersion))
-                .Append(" · 数据库 ").Append(H(report.DbPath)).Append(report.OverlayPath is null ? "" : " + overlay " + H(report.OverlayPath))
-                .Append(historyPath is null ? "" : " · 历史 " + H(historyPath))
-                .Append("<br>只显示，不会更新 Mod 或索引；最新版 Mod 与目录更新请手动操作，历史快照通过“记录当前版本”或在命令行手动运行 mods 写入。</div>").AppendLine();
-            sb.AppendLine("<div id=\"app\">");
-            sb.Append(RenderFragment(report, history, live: true));
-            sb.AppendLine("</div>");
-            string script = """
-                (function(){
-                  const app = document.getElementById('app');
-                  const stamp = document.getElementById('stamp');
-                  const live = document.getElementById('live');
-                  const record = document.getElementById('record');
-                  const refreshMs = __REFRESH_MS__;
-                  let filter = 'all';
-                  let query = '';
-                  let last = '';
-                  function visibleCount() {
-                    const rows = app.querySelectorAll('tbody tr');
-                    let shown = 0;
-                    for (const row of rows) {
-                      const okQ = !query || (row.getAttribute('data-search') || '').includes(query);
-                      let okF = true;
-                      if (filter === 'updated') okF = row.getAttribute('data-update') === '1';
-                      else if (filter === 'format') okF = row.getAttribute('data-format') === '1';
-                      else if (filter === 'enabled') okF = row.getAttribute('data-enabled') === '1';
-                      else if (filter === 'disabled') okF = row.getAttribute('data-enabled') === '0';
-                      const visible = okQ && okF;
-                      row.style.display = visible ? '' : 'none';
-                      if (visible) shown++;
-                    }
-                    const count = app.querySelector('#count');
-                    if (count) count.textContent = shown + ' / ' + rows.length + ' 个 Mod';
-                  }
-                  function enhance() {
-                    const q = app.querySelector('#q');
-                    if (q) {
-                      q.value = query;
-                      q.addEventListener('input', function(){ query = q.value.trim().toLowerCase(); visibleCount(); });
-                    }
-                    for (const b of app.querySelectorAll('.btn')) {
-                      b.classList.toggle('active', b.getAttribute('data-filter') === filter);
-                      b.addEventListener('click', function(){
-                        filter = b.getAttribute('data-filter');
-                        for (const x of app.querySelectorAll('.btn')) x.classList.toggle('active', x === b);
-                        visibleCount();
-                      });
-                    }
+        sb.AppendLine("<div class=\"head\"><h1>RimCP v3 · Mod 状态看板</h1><span id=\"live\" class=\"live wait\">连接中…</span><button id=\"record\" class=\"btn\" title=\"手动把当前状态追加到本地版本记录\">记录当前版本</button></div>");
+        sb.Append("<div class=\"sub\">实时查看本机状态 · 每 ").Append(refreshSeconds).Append(" 秒刷新 · 最近扫描 <span id=\"stamp\">")
+            .Append(H(report.GeneratedAt)).Append("</span> · 目标版本 ").Append(H(report.TargetVersion))
+            .Append(" · 数据库 ").Append(H(report.DbPath)).Append(report.OverlayPath is null ? "" : " + overlay " + H(report.OverlayPath))
+            .Append(historyPath is null ? "" : " · 历史 " + H(historyPath))
+            .Append("<br>只显示，不会更新 Mod 或索引；最新版 Mod 与目录更新请手动操作，历史快照通过“记录当前版本”或在命令行手动运行 mods 写入。</div>").AppendLine();
+        sb.AppendLine("<div id=\"app\">");
+        sb.Append(RenderFragment(report, history));
+        sb.AppendLine("</div>");
+        string script = """
+            (function(){
+              const app = document.getElementById('app');
+              const stamp = document.getElementById('stamp');
+              const live = document.getElementById('live');
+              const record = document.getElementById('record');
+              const refreshMs = __REFRESH_MS__;
+              let filter = 'all';
+              let query = '';
+              let last = '';
+              function visibleCount() {
+                const rows = app.querySelectorAll('tbody tr');
+                let shown = 0;
+                for (const row of rows) {
+                  const okQ = !query || (row.getAttribute('data-search') || '').includes(query);
+                  let okF = true;
+                  if (filter === 'updated') okF = row.getAttribute('data-update') === '1';
+                  else if (filter === 'format') okF = row.getAttribute('data-format') === '1';
+                  else if (filter === 'enabled') okF = row.getAttribute('data-enabled') === '1';
+                  else if (filter === 'disabled') okF = row.getAttribute('data-enabled') === '0';
+                  const visible = okQ && okF;
+                  row.style.display = visible ? '' : 'none';
+                  if (visible) shown++;
+                }
+                const count = app.querySelector('#count');
+                if (count) count.textContent = shown + ' / ' + rows.length + ' 项';
+              }
+              function enhance() {
+                const q = app.querySelector('#q');
+                if (q) {
+                  q.value = query;
+                  q.addEventListener('input', function(){ query = q.value.trim().toLowerCase(); visibleCount(); });
+                }
+                for (const b of app.querySelectorAll('.btn')) {
+                  b.classList.toggle('active', b.getAttribute('data-filter') === filter);
+                  b.addEventListener('click', function(){
+                    filter = b.getAttribute('data-filter');
+                    for (const x of app.querySelectorAll('.btn')) x.classList.toggle('active', x === b);
                     visibleCount();
+                  });
+                }
+                visibleCount();
+              }
+              async function refresh() {
+                try {
+                  const res = await fetch('/fragment', { cache: 'no-store' });
+                  if (!res.ok) throw new Error('HTTP ' + res.status);
+                  const html = await res.text();
+                  if (html !== last) {
+                    last = html;
+                    app.innerHTML = html;
+                    enhance();
                   }
-                  async function refresh() {
-                    try {
-                      const res = await fetch('/fragment', { cache: 'no-store' });
-                      if (!res.ok) throw new Error('HTTP ' + res.status);
-                      const html = await res.text();
-                      if (html !== last) {
-                        last = html;
-                        app.innerHTML = html;
-                        enhance();
-                      }
-                      const s = res.headers.get('X-Generated-At');
-                      if (s) stamp.textContent = s;
-                      live.textContent = '实时连接';
-                      live.className = 'live ok';
-                    } catch (e) {
-                      live.textContent = '连接断开（服务已停止？）';
-                      live.className = 'live bad';
-                    }
+                  const s = res.headers.get('X-Generated-At');
+                  if (s) stamp.textContent = s;
+                  live.textContent = '实时连接';
+                  live.className = 'live ok';
+                } catch (e) {
+                  live.textContent = '连接断开（服务已停止？）';
+                  live.className = 'live bad';
+                }
+              }
+              if (record) {
+                record.addEventListener('click', async function(){
+                  record.disabled = true;
+                  try {
+                    const res = await fetch('/record', { method: 'POST' });
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    const r = await res.text();
+                    live.textContent = r === 'recorded:changed' ? '已记录当前版本' : '状态未变化，未追加记录';
+                    live.className = 'live ok';
+                    await refresh();
+                  } catch (e) {
+                    live.textContent = '记录失败';
+                    live.className = 'live bad';
+                  } finally {
+                    record.disabled = false;
                   }
-                  if (record) {
-                    record.addEventListener('click', async function(){
-                      record.disabled = true;
-                      try {
-                        const res = await fetch('/record', { method: 'POST' });
-                        if (!res.ok) throw new Error('HTTP ' + res.status);
-                        const r = await res.text();
-                        live.textContent = r === 'recorded:changed' ? '已记录当前版本' : '状态未变化，未追加记录';
-                        live.className = 'live ok';
-                        await refresh();
-                      } catch (e) {
-                        live.textContent = '记录失败';
-                        live.className = 'live bad';
-                      } finally {
-                        record.disabled = false;
-                      }
-                    });
-                  }
-                  enhance();
-                  refresh();
-                  setInterval(refresh, refreshMs);
-                })();
-                """;
-            sb.AppendLine(script.Replace("__REFRESH_MS__", (Math.Max(1, refreshSeconds) * 1000).ToString()));
-        }
-        else
-        {
-            sb.AppendLine("<h1>RimCP v3 · Mod 状态看板</h1>");
-            sb.Append("<div class=\"sub\">生成时间 ")
-                .Append(H(report.GeneratedAt)).Append(" · 目标版本 ").Append(H(report.TargetVersion))
-                .Append(" · 数据库 ").Append(H(report.DbPath)).Append(report.OverlayPath is null ? "" : " + overlay " + H(report.OverlayPath))
-                .Append(historyPath is null ? "" : " · 历史 " + H(historyPath))
-                .Append(" · Mod 代码").Append(report.CodeIndexed ? "已索引" : "未索引（仅检查格式）")
-                .Append("<br>本地快照：手动运行 mods 时追加历史；只显示，不会更新 Mod 或索引；图片直接读取 About 原文件。</div>").AppendLine();
-            sb.AppendLine("<div id=\"app\">");
-            sb.Append(RenderFragment(report, history, live: false));
-            sb.AppendLine("</div>");
-            sb.AppendLine("""
-                <script>
-                (function(){
-                  const app = document.getElementById('app');
-                  let filter = 'all';
-                  function visibleCount() {
-                    const rows = app.querySelectorAll('tbody tr');
-                    const q = app.querySelector('#q');
-                    const needle = q ? q.value.trim().toLowerCase() : '';
-                    let shown = 0;
-                    for (const row of rows) {
-                      const okQ = !needle || (row.getAttribute('data-search') || '').includes(needle);
-                      let okF = true;
-                      if (filter === 'updated') okF = row.getAttribute('data-update') === '1';
-                      else if (filter === 'format') okF = row.getAttribute('data-format') === '1';
-                      else if (filter === 'enabled') okF = row.getAttribute('data-enabled') === '1';
-                      else if (filter === 'disabled') okF = row.getAttribute('data-enabled') === '0';
-                      const visible = okQ && okF;
-                      row.style.display = visible ? '' : 'none';
-                      if (visible) shown++;
-                    }
-                    const count = app.querySelector('#count');
-                    if (count) count.textContent = shown + ' / ' + rows.length + ' 个 Mod';
-                  }
-                  const q = app.querySelector('#q');
-                  if (q) q.addEventListener('input', visibleCount);
-                  for (const b of app.querySelectorAll('.btn')) {
-                    b.addEventListener('click', function(){
-                      filter = b.getAttribute('data-filter');
-                      for (const x of app.querySelectorAll('.btn')) x.classList.toggle('active', x === b);
-                      visibleCount();
-                    });
-                  }
-                  visibleCount();
-                })();
-                </script>
-                """);
-        }
+                });
+              }
+              enhance();
+              refresh();
+              setInterval(refresh, refreshMs);
+            })();
+            """;
+        sb.AppendLine(script.Replace("__REFRESH_MS__", (Math.Max(1, refreshSeconds) * 1000).ToString()));
         sb.AppendLine("</body></html>");
         return sb.ToString();
     }
 
-    public static string RenderFragment(ModsStatusReport r, ModHistoryFile? history, bool live)
+    public static string RenderFragment(ModsStatusReport r, ModHistoryFile? history)
     {
         var sb = new StringBuilder(32768);
         sb.AppendLine("<div class=\"cards\">");
         void Card(string label, int num) => sb.Append("<div class=\"card\"><div class=\"label\">").Append(H(label)).Append("</div><div class=\"num\">").Append(num).AppendLine("</div></div>");
-        Card("已收录 Mod", r.ModCount);
+        Card("已收录（含原版 / DLC）", r.ModCount);
         Card("当前启用", r.EnabledCount);
         Card("有更新/变化", r.UpdatedCount);
         Card("已是最新", r.UpToDateCount);
         Card("格式有警告/错误", r.FormatIssueCount);
         sb.AppendLine("</div>");
         sb.AppendLine("<div class=\"toolbar\"><input id=\"q\" placeholder=\"搜索名称、packageId、路径…\"><button class=\"btn active\" data-filter=\"all\">全部</button><button class=\"btn\" data-filter=\"updated\">有更新</button><button class=\"btn\" data-filter=\"format\">格式问题</button><button class=\"btn\" data-filter=\"enabled\">已启用</button><button class=\"btn\" data-filter=\"disabled\">已停用</button><span class=\"count\" id=\"count\"></span></div>");
-        sb.AppendLine("<div class=\"tablewrap\"><table><thead><tr><th>Mod</th><th>版本</th><th>启用</th><th>更新状态</th><th>格式检查</th></tr></thead><tbody>");
+        sb.AppendLine("<div class=\"tablewrap\"><table><thead><tr><th>来源 / Mod</th><th>版本</th><th>启用</th><th>更新状态</th><th>格式检查</th></tr></thead><tbody>");
         foreach (var m in r.Mods)
         {
-            string search = $"{m.Name} {m.SourceId} {m.PackageId} {m.RootPath} {m.UpdateState} {m.FormatState} {m.IndexedVersion} {m.CurrentVersion}".ToLowerInvariant();
+            string displayName = DisplayName(m);
+            string search = $"{displayName} {m.Name} {m.SourceId} {m.PackageId} {m.RootPath} {m.UpdateState} {m.FormatState} {m.IndexedVersion} {m.CurrentVersion}".ToLowerInvariant();
             string updateBadge = m.UpdateState switch
             {
                 "updated" => "<span class=\"badge b-info\">有更新/变化</span>",
@@ -248,30 +211,26 @@ public static class ModDashboardRenderer
                 ver += " → " + H(m.CurrentVersion);
             string summary = m.UpdateState == "updated"
                 ? $"XML +{m.AddedXml} ~{m.ChangedXml} -{m.DeletedXml}；代码 +{m.AddedCode} ~{m.ChangedCode} -{m.DeletedCode}；元数据 {m.MetadataChanges}"
-                : (m.UpdateState == "missing" ? "Mod 根目录不存在" : "索引文件与当前磁盘一致");
+                : (m.UpdateState == "missing" ? "来源目录不存在" : "索引文件与当前磁盘一致");
             string formatSummary = m.FormatState == "ok" ? "无问题"
                 : $"{m.FormatErrors.Count} 错误 / {m.FormatWarnings.Count} 警告";
             string? imageSrc = null;
             if (m.ImagePath is not null)
-            {
-                if (live)
-                    imageSrc = "/image/" + Uri.EscapeDataString(m.SourceId) + "?v=" +
-                               (m.Fingerprint.Length >= 12 ? m.Fingerprint[..12] : m.Fingerprint);
-                else
-                    imageSrc = new Uri(m.ImagePath).AbsoluteUri;
-            }
+                imageSrc = "/image/" + Uri.EscapeDataString(m.SourceId) + "?v=" +
+                           (m.Fingerprint.Length >= 12 ? m.Fingerprint[..12] : m.Fingerprint);
             string searchEncoded = H(search.Replace("\"", " "));
+            string kindLabel = m.Kind.Equals("official", StringComparison.OrdinalIgnoreCase) ? "原版 / DLC" : m.Kind;
             sb.Append("<tr data-search=\"").Append(searchEncoded).Append("\" data-update=\"").Append(m.UpdateState == "updated" ? "1" : "0")
                 .Append("\" data-format=\"").Append(m.FormatState == "ok" ? "0" : "1")
                 .Append("\" data-enabled=\"").Append(m.EnabledInConfig ? "1" : "0").Append("\">");
             sb.Append("<td><div class=\"modcell\">");
             if (imageSrc is not null)
                 sb.Append("<a class=\"thumb-link\" href=\"").Append(H(imageSrc)).Append("\" target=\"_blank\" rel=\"noopener\" title=\"查看 About 原图\"><img class=\"thumb\" src=\"")
-                    .Append(H(imageSrc)).Append("\" alt=\"").Append(H(m.Name)).Append("\" loading=\"lazy\"></a>");
+                    .Append(H(imageSrc)).Append("\" alt=\"").Append(H(displayName)).Append("\" loading=\"lazy\"></a>");
             else
                 sb.Append("<div class=\"thumb noimg\">无 About 图片</div>");
-            sb.Append("<div><div class=\"name\">").Append(H(m.Name)).Append("</div><div class=\"small\">")
-                .Append(H(m.PackageId ?? m.SourceId)).Append(" · ").Append(H(m.Kind)).Append("</div>");
+            sb.Append("<div><div class=\"name\">").Append(H(displayName)).Append("</div><div class=\"small\">")
+                .Append(H(m.PackageId ?? m.SourceId)).Append(" · ").Append(H(kindLabel)).Append("</div>");
             if (m.ImagePath is not null)
                 sb.Append("<div class=\"small\">图片：").Append(H(Path.GetFileName(m.ImagePath))).Append("</div>");
             sb.Append("</div></div></td>");
@@ -325,10 +284,10 @@ public static class ModDashboardRenderer
         sb.Append("<div class=\"history\"><h4>本地版本记录（手动记录）</h4>");
         if (history is null || !history.Mods.TryGetValue(m.SourceId, out var entry) || entry.Snapshots.Count == 0)
         {
-            sb.Append("<div class=\"small muted\">尚无历史快照；下次扫描或重新运行 mods 后开始记录。</div></div>");
+            sb.Append("<div class=\"small muted\">尚无历史快照；点击“记录当前版本”后开始记录。</div></div>");
             return;
         }
-        sb.Append("<div class=\"small muted\">共 ").Append(entry.Snapshots.Count).Append(" 条记录（最新在前；Mod 版本号可能不变，内容变化以指纹区分）</div><ul class=\"histlist\">");
+        sb.Append("<div class=\"small muted\">共 ").Append(entry.Snapshots.Count).Append(" 条记录（最新在前；版本号可能不变，内容变化以指纹区分）</div><ul class=\"histlist\">");
         foreach (var snap in entry.Snapshots.AsEnumerable().Reverse().Take(30))
         {
             string isUp = snap.UpdateState == "up_to_date" ? "b-ok" : (snap.UpdateState == "missing" ? "b-bad" : "b-info");
@@ -364,5 +323,4 @@ public static class ModDashboardRenderer
             ".gif" => "image/gif",
             _ => null,
         };
-
 }
