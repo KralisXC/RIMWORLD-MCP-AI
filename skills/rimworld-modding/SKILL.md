@@ -80,6 +80,15 @@ Only present when the catalog was built with `--include-engine` (or `pack --incl
 
 Search `source="game.unity-stubs"` (e.g. `rim_search(query="UnityEngine.Application persistentDataPath", source="game.unity-stubs")`) and read the full type. This tells you whether it maps to Waylith, to `UnityWorld`, or logs a stub warning.
 
+### 4. Engine-level UI / Waylith host ImGui
+
+If the user explicitly asks for **Waylith / 引擎层 UI / ImGui / standalone engine overlay** (not an ordinary RimWorld window), do not stop at `Verse.Window`:
+
+1. Search the host samples: `rim_search(query="ImGuiHost ImGuiRenderFeature ImguiDispatch", source="game.rimworld-host")`.
+2. Read the complete definitions before writing code: `cs:RimWorld!RimWorldWaylith.Imgui.ImGuiHost`, `ImGuiRenderFeature`, `ImguiDispatch`, `ImGuiDrawSnapshot`, `StandaloneDrawList`, plus the required `game.waylith` types (`EngineApplication`, `FrameRenderer`, `FrameContext`) and `cs:RimWorld!RimWorldWaylith.Bootstrap`.
+3. Host ImGui types live under `RimWorldWaylith.Imgui` in `RimWorld.dll` and are **host/internal sample APIs**, not a stable public mod contract. Keep them behind a thin adapter, clean up features/handles on unload, and respect the render/main-thread rules above.
+4. If "build UI" means normal in-game windows/widgets/dialogs, use `Verse.Window` / `Dialog_*` / `Widgets` from `game.assembly-csharp` + `game.unity-stubs` instead.
+
 ## Hybrid decision tree: game API vs direct Waylith
 
 Use **RimWorld/UnityStubs** when the task is:

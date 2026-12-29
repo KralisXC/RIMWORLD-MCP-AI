@@ -53,6 +53,7 @@ Mod code behavior (phase 12, opt-in):
 - Engine-level graphics: `Waylith.Rendering.MeshDrawSubmission`, `Texture2D`, `GpuTextureService`, `Shader`, `ShaderRegistry`, `Material`; `Waylith.Graphics.Meshes` & `Textures`.
 - Diagnostics/profiling: `Waylith.Profiling.FrameProfiler`, `VramProfiler`, `Waylith.Diagnostics.*`.
 - `Waylith.Jobs`, `Waylith.Audio`, `Waylith.Assets` for specialized engine work.
+- Host ImGui samples (`game.rimworld-host`, namespace `RimWorldWaylith.Imgui`): `ImGuiHost` (`BeginFrame`/`EndFrame`/`Render`), `ImGuiRenderFeature` (engine `IRenderFeature`), `ImguiDispatch`, `ImGuiDrawSnapshot`, `StandaloneDrawList`, `ImGuiVulkanRenderer`. These are host/internal sample types, not a stable public Mod API; search `rim_search(query="ImGuiHost ImGuiRenderFeature", source="game.rimworld-host")` and read full definitions before use.
 
 Host integration example (search/read it via MCP in `game.rimworld-host`):
 
