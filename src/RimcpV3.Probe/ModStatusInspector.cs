@@ -1,4 +1,3 @@
-using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
@@ -23,6 +22,8 @@ public sealed record ModStatusEntry(
     string Name,
     string Kind,
     string RootPath,
+    string? ImagePath,
+    string Fingerprint,
     bool EnabledInConfig,
     string? IndexedVersion,
     string? CurrentVersion,
@@ -149,7 +150,7 @@ public static class ModStatusInspector
         if (!Directory.Exists(root))
         {
             errors.Add($"mod root directory not found: {root}");
-            return new ModStatusEntry(src.SourceId, src.PackageId, src.Name, src.Kind, root, enabled,
+            return new ModStatusEntry(src.SourceId, src.PackageId, src.Name, src.Kind, root, null, "", enabled,
                 indexedVersion, currentVersion, "missing", "invalid",
                 xmlDb.Count, 0, codeDb.Count, 0, 0, 0, 0, 0, 0, 0, 0,
                 changes, errors, warnings, notes);
@@ -157,6 +158,7 @@ public static class ModStatusInspector
 
         // ----- current XML files under the indexed LoadFolders selection -----
         var currentXml = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var currentXmlHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var scanWarnings = new List<string>();
         try
         {
@@ -172,6 +174,7 @@ public static class ModStatusInspector
         foreach (var kv in currentXml.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
         {
             string hash = Sha256File(kv.Value);
+            currentXmlHashes[kv.Key] = hash;
             if (!xmlDb.TryGetValue(kv.Key, out var old))
                 changes.Add(new ModFileChange("xml", "added", kv.Key, null));
             else if (!old.ContentHash.Equals(hash, StringComparison.OrdinalIgnoreCase))
@@ -187,12 +190,14 @@ public static class ModStatusInspector
         var currentCode = new Dictionary<string, (string Kind, string Full)>(StringComparer.OrdinalIgnoreCase);
         foreach (string dll in codeFiles.DllPaths) currentCode[Rel(root, dll)] = ("dll", dll);
         foreach (string cs in codeFiles.SourceFiles) currentCode[Rel(root, cs)] = ("source", cs);
+        var currentCodeHashes = currentCode.ToDictionary(kv => kv.Key,
+            kv => Sha256File(kv.Value.Full), StringComparer.OrdinalIgnoreCase);
 
         if (codeIndexed)
         {
             foreach (var kv in currentCode.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
             {
-                string hash = Sha256File(kv.Value.Full);
+                string hash = currentCodeHashes[kv.Key];
                 if (!codeDb.TryGetValue(kv.Key, out var old))
                     changes.Add(new ModFileChange(kv.Value.Kind, "added", kv.Key, null));
                 else if (!old.ContentHash.Equals(hash, StringComparison.OrdinalIgnoreCase))
@@ -246,6 +251,7 @@ public static class ModStatusInspector
             else if (!string.IsNullOrWhiteSpace(targetVersion) && !sv.Contains(targetVersion, StringComparer.OrdinalIgnoreCase))
                 warnings.Add($"supportedVersions does not include target {targetVersion} (shown as possibly unsupported by the game)");
         }
+        string? imagePath = FindAboutImage(root);
 
         // ----- LoadFolders.xml + selected folders -----
         string loadFolders = Path.Combine(root, "LoadFolders.xml");
@@ -317,9 +323,10 @@ public static class ModStatusInspector
         int metadataChanges = changes.Count(c => c.Category == "metadata");
         string updateState = changes.Count > 0 ? "updated" : "up_to_date";
         string formatState = errors.Count > 0 ? "invalid" : warnings.Count > 0 ? "warning" : "ok";
+        string fingerprint = ComputeFingerprint(aboutPath, aboutRoot, currentXmlHashes, currentCodeHashes, currentVersion);
 
         return new ModStatusEntry(
-            src.SourceId, src.PackageId, src.Name, src.Kind, root, enabled,
+            src.SourceId, src.PackageId, src.Name, src.Kind, root, imagePath, fingerprint, enabled,
             indexedVersion, currentVersion ?? indexedVersion, updateState, formatState,
             xmlDb.Count, currentXml.Count, codeDb.Count, currentCode.Count,
             addedXml, changedXml, deletedXml, addedCode, changedCode, deletedCode, metadataChanges,
@@ -329,165 +336,51 @@ public static class ModStatusInspector
     private static string Rel(string root, string full)
         => Path.GetRelativePath(root, full).Replace('\\', '/');
 
+    private static string? FindAboutImage(string root)
+    {
+        string? aboutPath = SourceResolver.FindAbout(root);
+        if (aboutPath is null) return null;
+        string? dir = Path.GetDirectoryName(aboutPath);
+        if (dir is null || !Directory.Exists(dir)) return null;
+        string[] candidates =
+        {
+            "Preview.png", "Preview.jpg", "Preview.jpeg", "Preview.webp", "Preview.gif",
+            "ModIcon.png", "ModIcon.jpg", "ModIcon.jpeg", "Icon.png", "Icon.jpg", "Icon.jpeg",
+        };
+        string[] files;
+        try { files = Directory.GetFiles(dir); }
+        catch { return null; }
+        foreach (string candidate in candidates)
+        {
+            string? match = files.FirstOrDefault(f =>
+                Path.GetFileName(f).Equals(candidate, StringComparison.OrdinalIgnoreCase));
+            if (match is null) continue;
+            try { if (new FileInfo(match).Length <= 16L * 1024 * 1024) return Path.GetFullPath(match); }
+            catch { }
+        }
+        return null;
+    }
+
+    private static string ComputeFingerprint(string? aboutPath, XElement? aboutRoot,
+        IReadOnlyDictionary<string, string> xmlHashes, IReadOnlyDictionary<string, string> codeHashes,
+        string? version)
+    {
+        var sb = new StringBuilder();
+        sb.Append(aboutRoot is null ? "" : XmlUtil.ChildValue(aboutRoot, "name") ?? "").Append('\n');
+        sb.Append(aboutRoot is null ? "" : XmlUtil.ChildValue(aboutRoot, "packageId") ?? "").Append('\n');
+        sb.Append(version ?? "").Append('\n');
+        sb.Append(aboutPath is not null && File.Exists(aboutPath) ? Sha256File(aboutPath) : "").Append('\n');
+        foreach (var kv in xmlHashes.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            sb.Append("xml:").Append(kv.Key).Append(':').Append(kv.Value).Append('\n');
+        foreach (var kv in codeHashes.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            sb.Append("code:").Append(kv.Key).Append(':').Append(kv.Value).Append('\n');
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()))).ToLowerInvariant();
+    }
+
     private static string Sha256File(string path)
     {
         using var stream = File.OpenRead(path);
         return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     }
 
-    private static string H(string? s) => WebUtility.HtmlEncode(s ?? string.Empty);
-
-    public static string RenderHtml(ModsStatusReport r)
-    {
-        var sb = new StringBuilder(32768);
-        sb.AppendLine("<!doctype html>");
-        sb.AppendLine("<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">");
-        sb.AppendLine("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-        sb.AppendLine("<title>RimCP v3 · Mod 状态看板</title>");
-        sb.AppendLine("<style>");
-        sb.AppendLine("""
-        :root { color-scheme: light; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f1f5f9; --card:#fff; --ok:#047857; --okbg:#d1fae5; --warn:#b45309; --warnbg:#fef3c7; --bad:#b91c1c; --badbg:#fee2e2; --accent:#2563eb; --accentbg:#dbeafe; }
-        * { box-sizing: border-box; }
-        body { margin:0; padding:28px; background:var(--bg); color:var(--ink); font: 14px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
-        h1 { margin:0 0 4px; font-size:24px; } .sub { color:var(--muted); font-size:12px; margin-bottom:18px; }
-        .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:18px; }
-        .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
-        .card .label { color:var(--muted); font-size:12px; } .card .num { font-size:22px; font-weight:700; margin-top:2px; }
-        .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
-        .toolbar input { flex:1; min-width:220px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
-        .btn { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 12px; cursor:pointer; font:inherit; }
-        .btn.active { background:var(--accent); color:white; border-color:var(--accent); }
-        .count { color:var(--muted); margin-left:auto; font-size:12px; }
-        table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
-        th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
-        th { font-size:12px; text-transform:uppercase; letter-spacing:.02em; color:var(--muted); background:#f8fafc; }
-        tr:last-child td { border-bottom:0; }
-        .name { font-weight:650; } .small { color:var(--muted); font-size:12px; word-break:break-all; }
-        .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:650; white-space:nowrap; }
-        .b-ok { color:var(--ok); background:var(--okbg); } .b-warn { color:var(--warn); background:var(--warnbg); } .b-bad { color:var(--bad); background:var(--badbg); }
-        .b-info { color:var(--accent); background:var(--accentbg); } .b-muted { color:var(--muted); background:#f1f5f9; }
-        details { margin-top:6px; } summary { cursor:pointer; color:var(--accent); font-size:12px; }
-        .detail { border-left:3px solid var(--line); padding:4px 0 4px 10px; margin-top:6px; }
-        .detail ul { margin:3px 0 7px; padding-left:18px; } .detail li { font-size:12px; word-break:break-all; }
-        .err { color:var(--bad); } .warn { color:var(--warn); } .muted { color:var(--muted); }
-        """); sb.AppendLine("</style></head><body>");
-        sb.AppendLine("<h1>RimCP v3 · Mod 状态看板</h1>");
-        sb.Append("<div class=\"sub\">生成时间 ")
-            .Append(H(r.GeneratedAt)).Append(" · 目标版本 ").Append(H(r.TargetVersion))
-            .Append(" · 数据库 ").Append(H(r.DbPath)).Append(r.OverlayPath is null ? "" : " + overlay " + H(r.OverlayPath))
-            .Append(" · Mod 代码").Append(r.CodeIndexed ? "已索引" : "未索引（仅检查格式）").AppendLine("</div>");
-        sb.AppendLine("<div class=\"cards\">");
-        void Card(string label, int num) => sb.Append("<div class=\"card\"><div class=\"label\">").Append(H(label)).Append("</div><div class=\"num\">").Append(num).AppendLine("</div></div>");
-        Card("已收录 Mod", r.ModCount);
-        Card("当前启用", r.EnabledCount);
-        Card("有更新/变化", r.UpdatedCount);
-        Card("已是最新", r.UpToDateCount);
-        Card("格式有警告/错误", r.FormatIssueCount);
-        sb.AppendLine("</div>");
-        sb.AppendLine("<div class=\"toolbar\"><input id=\"q\" placeholder=\"搜索名称、packageId、路径…\"><button class=\"btn active\" data-filter=\"all\">全部</button><button class=\"btn\" data-filter=\"updated\">有更新</button><button class=\"btn\" data-filter=\"format\">格式问题</button><button class=\"btn\" data-filter=\"enabled\">已启用</button><button class=\"btn\" data-filter=\"disabled\">已停用</button><span class=\"count\" id=\"count\"></span></div>");
-        sb.AppendLine("<table><thead><tr><th>Mod</th><th>版本</th><th>启用</th><th>更新状态</th><th>格式检查</th></tr></thead><tbody>");
-        foreach (var m in r.Mods)
-        {
-            string search = $"{m.Name} {m.SourceId} {m.PackageId} {m.RootPath} {m.UpdateState} {m.FormatState}".ToLowerInvariant();
-            string updateBadge = m.UpdateState switch
-            {
-                "updated" => "<span class=\"badge b-info\">有更新/变化</span>",
-                "missing" => "<span class=\"badge b-bad\">路径缺失</span>",
-                _ => "<span class=\"badge b-ok\">已是最新</span>",
-            };
-            string formatBadge = m.FormatState switch
-            {
-                "invalid" => "<span class=\"badge b-bad\">格式错误</span>",
-                "warning" => "<span class=\"badge b-warn\">格式警告</span>",
-                _ => "<span class=\"badge b-ok\">正常</span>",
-            };
-            string enabledBadge = m.EnabledInConfig ? "<span class=\"badge b-ok\">启用</span>" : "<span class=\"badge b-muted\">未启用</span>";
-            string ver = H(m.IndexedVersion ?? "?");
-            if (!string.Equals(m.IndexedVersion, m.CurrentVersion, StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(m.CurrentVersion))
-                ver += " → " + H(m.CurrentVersion);
-            string summary = m.UpdateState == "updated"
-                ? $"XML +{m.AddedXml} ~{m.ChangedXml} -{m.DeletedXml}；代码 +{m.AddedCode} ~{m.ChangedCode} -{m.DeletedCode}；元数据 {m.MetadataChanges}"
-                : (m.UpdateState == "missing" ? "Mod 根目录不存在" : "索引文件与当前磁盘一致");
-            string formatSummary = m.FormatState == "ok" ? "无问题"
-                : $"{m.FormatErrors.Count} 错误 / {m.FormatWarnings.Count} 警告";
-            sb.Append("<tr data-search=\"").Append(H(search)).Append("\" data-update=\"").Append(m.UpdateState == "updated" ? "1" : "0")
-                .Append("\" data-format=\"").Append(m.FormatState == "ok" ? "0" : "1")
-                .Append("\" data-enabled=\"").Append(m.EnabledInConfig ? "1" : "0").Append("\">");
-            sb.Append("<td><div class=\"name\">").Append(H(m.Name)).Append("</div><div class=\"small\">").Append(H(m.PackageId ?? m.SourceId)).Append(" · ").Append(H(m.Kind)).Append("</div></td>");
-            sb.Append("<td>").Append(ver).Append("</td>");
-            sb.Append("<td>").Append(enabledBadge).Append("</td>");
-            sb.Append("<td>").Append(updateBadge).Append("<div class=\"small\">").Append(H(summary)).Append("</div></td>");
-            sb.Append("<td>").Append(formatBadge).Append("<div class=\"small\">").Append(H(formatSummary)).Append("</div>");
-            sb.Append("<details><summary>详情</summary><div class=\"detail\">");
-            sb.Append("<div class=\"small\">路径：").Append(H(m.RootPath)).Append(" · 索引 XML ").Append(m.XmlFilesIndexed)
-                .Append(" / 当前 ").Append(m.XmlFilesCurrent).Append(" · 代码文件 索引 ").Append(m.CodeFilesIndexed)
-                .Append(" / 当前 ").Append(m.CodeFilesCurrent).Append("</div>");
-            if (m.Changes.Count > 0)
-            {
-                sb.Append("<div><b>文件/元数据变化</b><ul>");
-                foreach (var c in m.Changes.Take(200))
-                    sb.Append("<li>[").Append(H(c.Category)).Append(" ").Append(H(c.Change)).Append("] ").Append(H(c.Path))
-                        .Append(c.Detail is null ? "" : " <span class=\"muted\">(" + H(c.Detail) + ")</span>").Append("</li>");
-                if (m.Changes.Count > 200) sb.Append("<li class=\"muted\">… 其余 ").Append(m.Changes.Count - 200).Append(" 条省略</li>");
-                sb.Append("</ul></div>");
-            }
-            if (m.FormatErrors.Count > 0)
-            {
-                sb.Append("<div class=\"err\"><b>格式错误</b><ul>");
-                foreach (string e in m.FormatErrors.Take(100)) sb.Append("<li>").Append(H(e)).Append("</li>");
-                sb.Append("</ul></div>");
-            }
-            if (m.FormatWarnings.Count > 0)
-            {
-                sb.Append("<div class=\"warn\"><b>格式警告</b><ul>");
-                foreach (string w in m.FormatWarnings.Take(100)) sb.Append("<li>").Append(H(w)).Append("</li>");
-                sb.Append("</ul></div>");
-            }
-            if (m.Notes.Count > 0)
-            {
-                sb.Append("<div class=\"muted\"><b>备注</b><ul>");
-                foreach (string n in m.Notes) sb.Append("<li>").Append(H(n)).Append("</li>");
-                sb.Append("</ul></div>");
-            }
-            sb.Append("</div></details></td></tr>");
-        }
-        sb.AppendLine("</tbody></table>");
-        sb.AppendLine("""
-        <script>
-        (function(){
-          const rows = Array.from(document.querySelectorAll('tbody tr'));
-          const q = document.getElementById('q');
-          const buttons = Array.from(document.querySelectorAll('.btn'));
-          const count = document.getElementById('count');
-          let filter = 'all';
-          function apply(){
-            const needle = q.value.trim().toLowerCase();
-            let shown = 0;
-            for (const row of rows) {
-              const text = row.getAttribute('data-search') || '';
-              const okQ = !needle || text.includes(needle);
-              let okF = true;
-              if (filter === 'updated') okF = row.getAttribute('data-update') === '1';
-              else if (filter === 'format') okF = row.getAttribute('data-format') === '1';
-              else if (filter === 'enabled') okF = row.getAttribute('data-enabled') === '1';
-              else if (filter === 'disabled') okF = row.getAttribute('data-enabled') === '0';
-              const visible = okQ && okF;
-              row.style.display = visible ? '' : 'none';
-              if (visible) shown++;
-            }
-            count.textContent = shown + ' / ' + rows.length + ' 个 Mod';
-          }
-          q.addEventListener('input', apply);
-          for (const b of buttons) b.addEventListener('click', function(){
-            filter = b.getAttribute('data-filter');
-            for (const x of buttons) x.classList.toggle('active', x === b);
-            apply();
-          });
-          apply();
-        })();
-        </script>
-        """);
-        sb.AppendLine("</body></html>");
-        return sb.ToString();
-    }
 }

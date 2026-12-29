@@ -59,8 +59,9 @@ internal static class Program
           pack        build + built-in batch decompile/hydrate in one command
                       --db <base.db> --game <dir> [--overlay <local.db>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--include-mods id1,id2] [--include-engine] [--include-mod-code] [--include-nested] [--include-cross-graph] [--from-dll <path>] [--out <json>]
           stats       --db <file> [--overlay <local.db>] [--out <json>]
-          mods        --db <file> [--overlay <local.db>] [--game <dir>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--html <report.html>] [--out <json>]
-                      scan indexed mods: file updates vs catalog, enabled state, format checks; optional local HTML dashboard
+          mods        --db <file> [--overlay <local.db>] [--game <dir>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--html <report.html>] [--out <json>] [--history <json>] [--serve] [--port 5188] [--interval 5] [--open]
+                      scan indexed mods: file updates vs catalog, enabled state, format checks, About images, local version history;
+                      --serve starts a human-facing localhost live dashboard (read-only; history recorded only on manual click)
           sources     --db <file> [--overlay <local.db>] [--package <id>] [--out <json>]
           search      --db <file> [--overlay <local.db>] --query <text> [--limit 10] [--kind csharp|xml|field|def|patch|type] [--source <id>] [--workspace <file>] [--out <json>]
           read        --db <file> [--overlay <local.db>] --ref <symbol ref> [--out <json>]
@@ -652,7 +653,6 @@ internal static class Program
 
     private static int ModsStatus(CliOptions o)
     {
-        var sw = Stopwatch.StartNew();
         using var store = OpenStore(o);
         var options = new ModStatusOptions
         {
@@ -661,18 +661,43 @@ internal static class Program
             LocalMods = o.Optional("local-mods"),
             Workshop = o.Optional("workshop"),
         };
+        string historyPath = ResolveModHistoryPath(o, store);
+        if (o.Flag("serve"))
+        {
+            int port = o.GetInt("port", 5188);
+            int interval = o.GetInt("interval", 5);
+            return ModDashboardServer.Run(store, options, historyPath, port, interval, o.Flag("open"));
+        }
         var report = ModStatusInspector.Inspect(store, options);
+        var history = ModHistoryStore.Load(historyPath);
+        try
+        {
+            if (ModHistoryStore.Apply(history, report)) ModHistoryStore.Save(historyPath, history);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"warning: could not write history {historyPath}: {ex.Message}");
+        }
         string? html = o.Optional("html");
         if (!string.IsNullOrWhiteSpace(html))
         {
             string full = Path.GetFullPath(html);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, ModStatusInspector.RenderHtml(report), new UTF8Encoding(false));
+            File.WriteAllText(full, ModDashboardRenderer.RenderHtml(report, history, live: false,
+                historyPath: historyPath), new UTF8Encoding(false));
             Console.Error.WriteLine($"wrote {full}");
         }
         Emit(report, o.Optional("out"));
-        sw.Stop();
         return 0;
+    }
+
+    private static string ResolveModHistoryPath(CliOptions o, CatalogStore store)
+    {
+        string? raw = o.Optional("history");
+        if (!string.IsNullOrWhiteSpace(raw)) return Path.GetFullPath(raw);
+        string dbFull = Path.GetFullPath(store.DbPath);
+        string dir = Path.GetDirectoryName(dbFull) ?? Environment.CurrentDirectory;
+        return Path.Combine(dir, "mods-history.json");
     }
 
     private static int Read(CliOptions o)

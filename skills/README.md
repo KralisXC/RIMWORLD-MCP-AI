@@ -24,7 +24,7 @@ RimcpV3.Probe.exe pack `
 - Later game updates: run `apply-base --db ... --new-base <new pack> --overlay ...` to keep your overlay/local mod updates; then re-hydrate from the new game DLLs (`pack --include-engine` already does both).
 - `--include-engine` adds sources: `game.waylith`, `game.waylith-unitycompat`, `game.waylith-windowing`, `game.unity-stubs`, `game.rimworld-host`, `game.waylith-injection`, `game.waylith-prepatchercompat`. Without it, rimcp_v3 behaves like before (no engine sources).
 - `--include-mod-code` indexes selected local/workshop mods' `Assemblies/*.dll` and `Source/**/*.cs`; `--include-nested` adds nested types; `--include-cross-graph` merges intra- and cross-assembly static edges across all indexed code assemblies. All flags are optional and change counts/build time.
-- A local `mods` CLI command compares indexed Mod XML/DLL/source hashes with the current disk, runs lightweight About/LoadFolders/XML/DLL format checks, and can render a self-contained HTML dashboard (`--html`). It is offline snapshot drift detection, not a Steam update query; it is a CLI tool, not an MCP tool.
+- A local `mods` CLI command shows indexed Mods, local changes, format checks and About preview images; `--html` writes a static page and `--serve` starts a read-only live localhost view. History is recorded locally only when run manually or when clicking "record current version"; it is a CLI tool, not an MCP tool.
 
 ## MCP server
 
