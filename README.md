@@ -4,6 +4,13 @@ RimWorld 1.7+ 的本地知识库与 MCP 工具：索引本机游戏和已启用 
 
 本仓库只包含工具自身的源码、skill 和示例；不包含 RimWorld 游戏文件、反编译源码、Mod 文件或数据库。这些内容都在使用者的本机按需读取/生成。
 
+## 声明 / Disclaimer
+
+本工具不是 Ludeon Studios 官方产品，与 Ludeon Studios 没有关联，也未获得其认可。  
+`data/`、`docs/` 等本机生成的目录可能包含游戏/Mod 的本地索引或参考内容，仅供个人学习与 Mod 开发使用，请不要上传、分享或再分发其中的游戏文件、反编译内容或其他游戏资源。请支持正版游戏。
+
+> Portions of the materials used to create this content/mod are trademarks and/or copyrighted works of Ludeon Studios Inc. All rights reserved by Ludeon. This content/mod is not official and is not endorsed by Ludeon.
+
 ## 环境
 
 - Windows 10/11 x64
