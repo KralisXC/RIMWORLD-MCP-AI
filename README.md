@@ -65,24 +65,26 @@ AI 客户端再加载 [`skills/rimworld-modding/SKILL.md`](skills/rimworld-moddi
 
 MCP 共 8 个工具：`rim_status`、`rim_sources`、`rim_search`、`rim_read_source`、`rim_effective_def`、`rim_uses`、`rim_used_by`、`rim_inheritors`。
 
-## 本地菜单与实时看板
+## 本地启动脚本与实时看板
 
-双击仓库根目录的 [`rimcp.cmd`](rimcp.cmd)：
+双击仓库根目录的 [`rimcp.cmd`](rimcp.cmd)，会直接启动本机实时看板并打开浏览器。首次运行会提示选择游戏目录、本地 Mod 目录、创意工坊目录和 `ModsConfig.xml`，之后自动保存；需要修改时运行 `rimcp.cmd setup`。
 
-- 全量构建（`pack`，重建基础库并预热）
-- 增量更新单个 Mod 的 XML（`update-mod`）
-- 仅重建基础索引（`build`，不预热）
-- 启动实时看板
-- 选择并保存游戏目录、本地 Mod 目录、创意工坊目录和 `ModsConfig.xml`
+看板页面上提供：
 
-实时看板在本机 `127.0.0.1` 打开（默认从 5188 起自动找可用端口），自动刷新，只读：
+- **重建此 Mod / 来源**：按当前磁盘文件完整重建这一项的 XML、DLL 和源码，写入本地 overlay，不改基础库
+- **全量重建**：重建全部来源并预热（耗时较长）
+- **记录当前版本**：把当前状态追加到本地版本历史
+
+看板默认从 `5188` 起自动选择可用端口，监听 `127.0.0.1`，自动刷新；预览图直接读取各来源的 `About` 目录，不复制保存。看板不访问 Steam，只查看本机文件变化。
+
+也可以直接用命令行启动：
 
 ```powershell
 & $exe mods --db ".\data\rimworld_base.db" --overlay ".\data\rimworld_local.db" `
   --serve --open
 ```
 
-也可以用 `--game`、`--local-mods`、`--workshop`、`--mods-config` 指定目录。看板会显示已收录的原版、DLC 和 Mod（包括版本、启用状态、更新/格式状态与 About 预览图）；预览图直接读取目录，不复制保存。实时页不会更新 Mod 或索引；版本历史只在手动运行 `mods` 或点击“记录当前版本”时写入本地 `mods-history.json`。看板不访问 Steam，只查看本机文件变化。
+可用 `--game`、`--local-mods`、`--workshop`、`--mods-config` 指定目录。
 
 ## 其他常用命令
 
@@ -96,8 +98,6 @@ MCP 共 8 个工具：`rim_status`、`rim_sources`、`rim_search`、`rim_read_so
 & $exe read --db base.db --overlay local.db --ref "cs:Assembly-CSharp!Verse.ThingDef" --out source.json
 & $exe effective --db base.db --overlay local.db --workspace ws.json --def-type ThingDef --name Door
 
-# 增量更新 Mod XML（写入 overlay）
-& $exe update-mod --db base.db --overlay local.db --workspace ws.json --package-id <id> --game <RimWorld目录>
 ```
 
 ## 示例与限制

@@ -1356,6 +1356,138 @@ public sealed class CatalogStore : IDisposable
     }
 
     /// <summary>
+    /// Fully replace one source (XML + code symbols/files/edges) inside the
+    /// working catalog. Layered mode writes a complete overlay replacement so
+    /// the base pack stays untouched; single-file mode updates in place.
+    /// This is a manual, whole-source rebuild, not an XML delta patch.
+    /// </summary>
+    public void ReplaceSourceFull(SelectedSource source, string status, IReadOnlyList<string> warnings,
+        int xmlFiles, int indexedXmlFiles, IReadOnlyList<IndexedFile> files,
+        IReadOnlyList<IndexedSymbol> symbols, IReadOnlyList<IndexedEdge> edges,
+        IReadOnlyDictionary<string, string>? metaUpdates = null)
+    {
+        string sourceId = source.SourceId;
+        using var tx = _conn.BeginTransaction();
+
+        var oldRefs = new List<string>();
+        using (var sel = _conn.CreateCommand())
+        {
+            sel.Transaction = tx;
+            sel.CommandText = "SELECT ref FROM main.symbols WHERE source_id=$sid;";
+            sel.Parameters.AddWithValue("$sid", sourceId);
+            using var r = sel.ExecuteReader();
+            while (r.Read()) oldRefs.Add(r.GetString(0));
+        }
+        using (var delEdge = _conn.CreateCommand())
+        {
+            delEdge.Transaction = tx;
+            delEdge.CommandText = "DELETE FROM main.edges WHERE from_ref=$ref OR to_ref=$ref;";
+            var p = delEdge.Parameters.Add("$ref", SqliteType.Text);
+            delEdge.Prepare();
+            foreach (string reference in oldRefs)
+            {
+                p.Value = reference;
+                delEdge.ExecuteNonQuery();
+            }
+        }
+        foreach (string sql in new[]
+        {
+            "DELETE FROM main.symbols_fts WHERE rowid IN (SELECT id FROM main.symbols WHERE source_id=$sid);",
+            "DELETE FROM main.symbols WHERE source_id=$sid;",
+            "DELETE FROM main.files WHERE source_id=$sid;",
+            "DELETE FROM main.sources WHERE source_id=$sid;",
+            "DELETE FROM main.local_updates WHERE source_id=$sid;",
+            "DELETE FROM main.overlay_sources WHERE source_id=$sid;",
+        })
+        {
+            using var del = _conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = sql;
+            del.Parameters.AddWithValue("$sid", sourceId);
+            del.ExecuteNonQuery();
+        }
+        if (_layered)
+        {
+            using var mark = _conn.CreateCommand();
+            mark.Transaction = tx;
+            mark.CommandText = "INSERT OR REPLACE INTO main.overlay_sources(source_id,snapshotted_at) VALUES($sid,$at);";
+            mark.Parameters.AddWithValue("$sid", sourceId);
+            mark.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            mark.ExecuteNonQuery();
+        }
+        using (var ins = _conn.CreateCommand())
+        {
+            ins.Transaction = tx;
+            ins.CommandText = """
+            INSERT INTO main.sources(source_id,kind,package_id,name,version,root_path,game_version,selection_basis,
+                selected_folders,warnings,status,xml_files,indexed_xml_files,indexed_at)
+            VALUES($id,$kind,$pkg,$name,$version,$root,$gamever,$basis,$folders,$warnings,$status,$xml,$idx,$at);
+            """;
+            ins.Parameters.AddWithValue("$id", source.SourceId);
+            ins.Parameters.AddWithValue("$kind", source.Kind);
+            ins.Parameters.AddWithValue("$pkg", (object?)source.PackageId ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$name", source.Name);
+            ins.Parameters.AddWithValue("$version", (object?)source.Version ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$root", source.RootPath);
+            ins.Parameters.AddWithValue("$gamever", source.GameVersion);
+            ins.Parameters.AddWithValue("$basis", source.SelectionBasis);
+            ins.Parameters.AddWithValue("$folders", JsonSerializer.Serialize(source.SelectedFolders));
+            ins.Parameters.AddWithValue("$warnings", JsonSerializer.Serialize(warnings));
+            ins.Parameters.AddWithValue("$status", status);
+            ins.Parameters.AddWithValue("$xml", xmlFiles);
+            ins.Parameters.AddWithValue("$idx", indexedXmlFiles);
+            ins.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            ins.ExecuteNonQuery();
+        }
+        foreach (var file in files) UpsertFileNoTx(file, tx);
+        foreach (var symbol in symbols) InsertSymbolNoTx(symbol, tx);
+        using (var insEdge = _conn.CreateCommand())
+        {
+            insEdge.Transaction = tx;
+            insEdge.CommandText = "INSERT OR IGNORE INTO main.edges(from_ref,to_ref,kind,evidence) VALUES($from,$to,$kind,$evidence);";
+            var pFrom = insEdge.Parameters.Add("$from", SqliteType.Text);
+            var pTo = insEdge.Parameters.Add("$to", SqliteType.Text);
+            var pKind = insEdge.Parameters.Add("$kind", SqliteType.Text);
+            var pEvidence = insEdge.Parameters.Add("$evidence", SqliteType.Text);
+            foreach (var e in edges)
+            {
+                pFrom.Value = e.FromRef;
+                pTo.Value = e.ToRef;
+                pKind.Value = e.Kind;
+                pEvidence.Value = (object?)e.Evidence ?? DBNull.Value;
+                insEdge.ExecuteNonQuery();
+            }
+        }
+        using (var insUpdate = _conn.CreateCommand())
+        {
+            insUpdate.Transaction = tx;
+            insUpdate.CommandText = """
+            INSERT INTO main.local_updates(source_id,package_id,root_path,updated_at)
+            VALUES($sid,$pkg,$root,$at)
+            ON CONFLICT(source_id) DO UPDATE SET package_id=excluded.package_id,root_path=excluded.root_path,updated_at=excluded.updated_at;
+            """;
+            insUpdate.Parameters.AddWithValue("$sid", sourceId);
+            insUpdate.Parameters.AddWithValue("$pkg", source.PackageId ?? sourceId);
+            insUpdate.Parameters.AddWithValue("$root", source.RootPath);
+            insUpdate.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            insUpdate.ExecuteNonQuery();
+        }
+        if (metaUpdates is not null)
+        {
+            foreach (var kv in metaUpdates)
+            {
+                using var meta = _conn.CreateCommand();
+                meta.Transaction = tx;
+                meta.CommandText = "INSERT INTO main.meta(key,value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=excluded.value;";
+                meta.Parameters.AddWithValue("$k", kv.Key);
+                meta.Parameters.AddWithValue("$v", kv.Value);
+                meta.ExecuteNonQuery();
+            }
+        }
+        tx.Commit();
+    }
+
+    /// <summary>
     /// Drop derived type-source overrides from the overlay (they belong to the
     /// previous base version). Keeps XML local-mod snapshots intact. Called by
     /// layered apply-base after replacing the base pack.
@@ -1392,6 +1524,12 @@ public sealed class CatalogStore : IDisposable
                 pFts.Value = id; delFts.ExecuteNonQuery();
                 pSym.Value = id; delSym.ExecuteNonQuery();
             }
+        }
+        using (var meta = _conn.CreateCommand())
+        {
+            meta.Transaction = tx;
+            meta.CommandText = "DELETE FROM main.meta WHERE key IN ('code_assemblies','mod_code_sources','cross_graph_edges');";
+            meta.ExecuteNonQuery();
         }
         tx.Commit();
         return count;

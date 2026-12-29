@@ -61,7 +61,7 @@ internal static class Program
           stats       --db <file> [--overlay <local.db>] [--out <json>]
           mods        --db <file> [--overlay <local.db>] [--game <dir>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--history <json>] [--serve] [--port 0] [--interval 5] [--open]
                       scan indexed original/DLC/mods, check local updates and formats; without --serve write a manual history snapshot;
-                      --serve starts the human-facing localhost live dashboard (read-only; history written only on manual click/record)
+                      --serve starts the human-facing localhost dashboard; page buttons fully rebuild one source or all, and record history
           sources     --db <file> [--overlay <local.db>] [--package <id>] [--out <json>]
           search      --db <file> [--overlay <local.db>] --query <text> [--limit 10] [--kind csharp|xml|field|def|patch|type] [--source <id>] [--workspace <file>] [--out <json>]
           read        --db <file> [--overlay <local.db>] --ref <symbol ref> [--out <json>]
@@ -653,7 +653,6 @@ internal static class Program
 
     private static int ModsStatus(CliOptions o)
     {
-        using var store = OpenStore(o);
         var options = new ModStatusOptions
         {
             Game = o.Optional("game"),
@@ -661,13 +660,29 @@ internal static class Program
             LocalMods = o.Optional("local-mods"),
             Workshop = o.Optional("workshop"),
         };
-        string historyPath = ResolveModHistoryPath(o, store);
         if (o.Flag("serve"))
         {
+            string dbPath = Path.GetFullPath(o.Require("db"));
+            if (!File.Exists(dbPath))
+            {
+                // Fresh clone: start with an empty base so the dashboard can be
+                // opened and its "全量重建" button can create the real catalog.
+                using var seed = new CatalogStore(dbPath);
+                if (options.Game is not null) seed.SetMeta("game_dir", Path.GetFullPath(options.Game));
+                if (options.ModsConfig is not null) seed.SetMeta("mods_config", Path.GetFullPath(options.ModsConfig));
+                if (options.LocalMods is not null) seed.SetMeta("local_mods", Path.GetFullPath(options.LocalMods));
+                if (options.Workshop is not null) seed.SetMeta("workshop_root", Path.GetFullPath(options.Workshop));
+                seed.Checkpoint();
+            }
+            string? overlayPath = o.Optional("overlay");
+            if (overlayPath is not null) overlayPath = Path.GetFullPath(overlayPath);
+            string serveHistoryPath = ResolveModHistoryPath(o, dbPath);
             int port = o.GetInt("port", 0);
             int interval = o.GetInt("interval", 5);
-            return ModDashboardServer.Run(store, options, historyPath, port, interval, o.Flag("open"));
+            return ModDashboardServer.Run(dbPath, overlayPath, options, serveHistoryPath, port, interval, o.Flag("open"));
         }
+        using var store = OpenStore(o);
+        string historyPath = ResolveModHistoryPath(o, store.DbPath);
         var report = ModStatusInspector.Inspect(store, options);
         var history = ModHistoryStore.Load(historyPath);
         bool historyChanged = false;
@@ -686,11 +701,11 @@ internal static class Program
         return 0;
     }
 
-    private static string ResolveModHistoryPath(CliOptions o, CatalogStore store)
+    private static string ResolveModHistoryPath(CliOptions o, string dbPath)
     {
         string? raw = o.Optional("history");
         if (!string.IsNullOrWhiteSpace(raw)) return Path.GetFullPath(raw);
-        string dbFull = Path.GetFullPath(store.DbPath);
+        string dbFull = Path.GetFullPath(dbPath);
         string dir = Path.GetDirectoryName(dbFull) ?? Environment.CurrentDirectory;
         return Path.Combine(dir, "mods-history.json");
     }

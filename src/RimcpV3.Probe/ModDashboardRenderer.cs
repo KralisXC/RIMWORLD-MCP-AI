@@ -28,7 +28,7 @@ public static class ModDashboardRenderer
     }
 
     public static string RenderHtml(ModsStatusReport report, ModHistoryFile? history,
-        int refreshSeconds, string? historyPath)
+        int refreshSeconds, string? historyPath, string? actionMessage, bool actionRunning, bool? actionOk)
     {
         var sb = new StringBuilder(65536);
         sb.AppendLine("<!doctype html>");
@@ -50,10 +50,12 @@ public static class ModDashboardRenderer
         .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
         .toolbar input { flex:1; min-width:220px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
         .btn { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 12px; cursor:pointer; font:inherit; }
+        .btn:disabled { opacity:.55; cursor:wait; }
+        .btn.mini { padding:4px 8px; font-size:12px; white-space:nowrap; }
         .btn.active { background:var(--accent); color:white; border-color:var(--accent); }
         .count { color:var(--muted); margin-left:auto; font-size:12px; }
         .tablewrap { overflow-x:auto; border-radius:10px; border:1px solid var(--line); background:var(--card); }
-        table { width:100%; border-collapse:collapse; background:var(--card); min-width:860px; }
+        table { width:100%; border-collapse:collapse; background:var(--card); min-width:1020px; }
         th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
         th { font-size:12px; text-transform:uppercase; letter-spacing:.02em; color:var(--muted); background:#f8fafc; }
         tr:last-child td { border-bottom:0; }
@@ -75,23 +77,30 @@ public static class ModDashboardRenderer
         .histlist li:last-child { border-bottom:0; }
         .mono { font-family:Consolas, "Courier New", monospace; font-size:11px; color:var(--muted); }
         .err { color:var(--bad); } .warn { color:var(--warn); } .muted { color:var(--muted); }
+        .actionbar { padding:8px 12px; border-radius:8px; margin-bottom:12px; font-size:13px; border:1px solid var(--line); background:var(--card); }
+        .actionbar.running { color:var(--warn); background:var(--warnbg); border-color:#fde68a; }
+        .actionbar.ok { color:var(--ok); background:var(--okbg); border-color:#a7f3d0; }
+        .actionbar.bad { color:var(--bad); background:var(--badbg); border-color:#fecaca; }
+        .actions { white-space:nowrap; }
         """);
         sb.AppendLine("</style></head><body>");
-        sb.AppendLine("<div class=\"head\"><h1>RimCP v3 · Mod 状态看板</h1><span id=\"live\" class=\"live wait\">连接中…</span><button id=\"record\" class=\"btn\" title=\"手动把当前状态追加到本地版本记录\">记录当前版本</button></div>");
+        sb.AppendLine("<div class=\"head\"><h1>RimCP v3 · Mod 状态看板</h1><span id=\"live\" class=\"live wait\">连接中…</span><button id=\"record\" class=\"btn\" title=\"手动把当前状态追加到本地版本记录\">记录当前版本</button><button id=\"rebuild-all\" class=\"btn\" title=\"按当前选择的目录全量重建全部来源（pack）\">全量重建</button></div>");
         sb.Append("<div class=\"sub\">实时查看本机状态 · 每 ").Append(refreshSeconds).Append(" 秒刷新 · 最近扫描 <span id=\"stamp\">")
             .Append(H(report.GeneratedAt)).Append("</span> · 目标版本 ").Append(H(report.TargetVersion))
             .Append(" · 数据库 ").Append(H(report.DbPath)).Append(report.OverlayPath is null ? "" : " + overlay " + H(report.OverlayPath))
             .Append(historyPath is null ? "" : " · 历史 " + H(historyPath))
-            .Append("<br>只显示，不会更新 Mod 或索引；最新版 Mod 与目录更新请手动操作，历史快照通过“记录当前版本”或在命令行手动运行 mods 写入。</div>").AppendLine();
+            .Append("<br>页面只读文件；更新 Mod 文件需手动操作。点击“重建此 Mod/来源”只会完整重建该项（XML+DLL+源码），不会更新其他项；“全量重建”会重建全部并预热，可能需要几分钟。</div>").AppendLine();
         sb.AppendLine("<div id=\"app\">");
-        sb.Append(RenderFragment(report, history));
+        sb.Append(RenderFragment(report, history, actionMessage, actionRunning, actionOk));
         sb.AppendLine("</div>");
         string script = """
+            <script>
             (function(){
               const app = document.getElementById('app');
               const stamp = document.getElementById('stamp');
               const live = document.getElementById('live');
               const record = document.getElementById('record');
+              const rebuildAll = document.getElementById('rebuild-all');
               const refreshMs = __REFRESH_MS__;
               let filter = 'all';
               let query = '';
@@ -119,14 +128,37 @@ public static class ModDashboardRenderer
                   q.value = query;
                   q.addEventListener('input', function(){ query = q.value.trim().toLowerCase(); visibleCount(); });
                 }
-                for (const b of app.querySelectorAll('.btn')) {
+                for (const b of app.querySelectorAll('.toolbar .btn')) {
                   b.classList.toggle('active', b.getAttribute('data-filter') === filter);
                   b.addEventListener('click', function(){
                     filter = b.getAttribute('data-filter');
-                    for (const x of app.querySelectorAll('.btn')) x.classList.toggle('active', x === b);
+                    for (const x of app.querySelectorAll('.toolbar .btn')) x.classList.toggle('active', x === b);
                     visibleCount();
                   });
                 }
+                for (const b of app.querySelectorAll('.rebuild')) {
+                  b.addEventListener('click', async function(){
+                    b.disabled = true;
+                    live.textContent = '正在开始重建…';
+                    live.className = 'live wait';
+                    try {
+                      const res = await fetch('/rebuild-source?sourceId=' + encodeURIComponent(b.getAttribute('data-source')), { method: 'POST' });
+                      const text = await res.text();
+                      if (!res.ok) {
+                        live.textContent = text === 'action:busy' ? '已有重建任务在运行' : ('启动失败：' + text);
+                        live.className = 'live bad';
+                        b.disabled = false;
+                      }
+                    } catch (e) {
+                      live.textContent = '启动失败';
+                      live.className = 'live bad';
+                      b.disabled = false;
+                    }
+                  });
+                }
+                const busy = !!app.querySelector('.actionbar.running');
+                if (record) record.disabled = busy;
+                if (rebuildAll) rebuildAll.disabled = busy;
                 visibleCount();
               }
               async function refresh() {
@@ -162,7 +194,27 @@ public static class ModDashboardRenderer
                     live.textContent = '记录失败';
                     live.className = 'live bad';
                   } finally {
-                    record.disabled = false;
+                    record.disabled = !!app.querySelector('.actionbar.running');
+                  }
+                });
+              }
+              if (rebuildAll) {
+                rebuildAll.addEventListener('click', async function(){
+                  rebuildAll.disabled = true;
+                  live.textContent = '正在开始全量重建…';
+                  live.className = 'live wait';
+                  try {
+                    const res = await fetch('/rebuild-all', { method: 'POST' });
+                    const text = await res.text();
+                    if (!res.ok) {
+                      live.textContent = text === 'action:busy' ? '已有重建任务在运行' : ('启动失败：' + text);
+                      live.className = 'live bad';
+                      rebuildAll.disabled = false;
+                    }
+                  } catch (e) {
+                    live.textContent = '启动失败';
+                    live.className = 'live bad';
+                    rebuildAll.disabled = false;
                   }
                 });
               }
@@ -170,13 +222,15 @@ public static class ModDashboardRenderer
               refresh();
               setInterval(refresh, refreshMs);
             })();
+            </script>
             """;
         sb.AppendLine(script.Replace("__REFRESH_MS__", (Math.Max(1, refreshSeconds) * 1000).ToString()));
         sb.AppendLine("</body></html>");
         return sb.ToString();
     }
 
-    public static string RenderFragment(ModsStatusReport r, ModHistoryFile? history)
+    public static string RenderFragment(ModsStatusReport r, ModHistoryFile? history,
+        string? actionMessage = null, bool actionRunning = false, bool? actionOk = null)
     {
         var sb = new StringBuilder(32768);
         sb.AppendLine("<div class=\"cards\">");
@@ -187,8 +241,13 @@ public static class ModDashboardRenderer
         Card("已是最新", r.UpToDateCount);
         Card("格式有警告/错误", r.FormatIssueCount);
         sb.AppendLine("</div>");
+        if (!string.IsNullOrWhiteSpace(actionMessage))
+        {
+            string cls = actionRunning ? "running" : (actionOk == true ? "ok" : "bad");
+            sb.Append("<div class=\"actionbar ").Append(cls).Append("\">").Append(H(actionMessage)).AppendLine("</div>");
+        }
         sb.AppendLine("<div class=\"toolbar\"><input id=\"q\" placeholder=\"搜索名称、packageId、路径…\"><button class=\"btn active\" data-filter=\"all\">全部</button><button class=\"btn\" data-filter=\"updated\">有更新</button><button class=\"btn\" data-filter=\"format\">格式问题</button><button class=\"btn\" data-filter=\"enabled\">已启用</button><button class=\"btn\" data-filter=\"disabled\">已停用</button><span class=\"count\" id=\"count\"></span></div>");
-        sb.AppendLine("<div class=\"tablewrap\"><table><thead><tr><th>来源 / Mod</th><th>版本</th><th>启用</th><th>更新状态</th><th>格式检查</th></tr></thead><tbody>");
+        sb.AppendLine("<div class=\"tablewrap\"><table><thead><tr><th>来源 / Mod</th><th>版本</th><th>启用</th><th>更新状态</th><th>格式检查</th><th>操作</th></tr></thead><tbody>");
         foreach (var m in r.Mods)
         {
             string displayName = DisplayName(m);
@@ -273,7 +332,10 @@ public static class ModDashboardRenderer
                 sb.Append("</ul></div>");
             }
             AppendHistory(sb, history, m);
-            sb.Append("</div></details></td></tr>");
+            sb.Append("</div></details></td><td class=\"actions\"><button class=\"btn mini rebuild\" data-source=\"")
+                .Append(H(m.SourceId)).Append("\"").Append(actionRunning ? " disabled" : "")
+                .Append(">").Append(m.Kind.Equals("official", StringComparison.OrdinalIgnoreCase) ? "重建此来源" : "重建此 Mod")
+                .Append("</button></td></tr>");
         }
         sb.AppendLine("</tbody></table></div>");
         return sb.ToString();

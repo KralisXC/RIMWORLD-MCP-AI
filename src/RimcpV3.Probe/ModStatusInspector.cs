@@ -68,7 +68,16 @@ public sealed record ModsStatusReport(
 /// </summary>
 public static class ModStatusInspector
 {
-    public static ModsStatusReport Inspect(CatalogStore store, ModStatusOptions opt)
+    public sealed record ResolvedStatusSources(
+        string GameDir,
+        string ModsConfig,
+        string TargetVersion,
+        string LocalMods,
+        string? Workshop,
+        HashSet<string> Active,
+        List<ResolvedSource> Sources);
+
+    public static ResolvedStatusSources ResolveCurrentSources(CatalogStore store, ModStatusOptions opt)
     {
         string gameDir = Path.GetFullPath(opt.Game ?? store.GetMeta("game_dir")
             ?? throw new InvalidOperationException("Catalog has no game_dir metadata; pass --game <dir>."));
@@ -178,24 +187,36 @@ public static class ModStatusInspector
             .ThenBy(r => r.Source.SourceId.Equals("Ludeon.RimWorld", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(r => r.Source.SourceId, StringComparer.OrdinalIgnoreCase)
             .ToList();
+        return new ResolvedStatusSources(gameDir, modsConfig, targetVersion, localMods, workshop, active, resolved);
+    }
 
+    public static ModsStatusReport Inspect(CatalogStore store, ModStatusOptions opt)
+    {
+        var ctx = ResolveCurrentSources(store, opt);
+        var allSources = store.ListSources();
+        var catalogSources = allSources
+            .Where(s => s.Kind.Equals("official", StringComparison.OrdinalIgnoreCase)
+                        || s.Kind.Equals("local_mod", StringComparison.OrdinalIgnoreCase)
+                        || s.Kind.Equals("workshop_mod", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var allDbFiles = catalogSources.ToDictionary(s => s.SourceId, s => store.GetFiles(s.SourceId), StringComparer.OrdinalIgnoreCase);
         bool codeIndexed = string.Equals(store.GetMeta("mod_code_indexed"), "true", StringComparison.OrdinalIgnoreCase)
             || allDbFiles.Values.Any(list => list.Any(f => f.Kind is "dll" or "source"));
 
         var mods = new List<ModStatusEntry>();
-        foreach (var rs in resolved)
+        foreach (var rs in ctx.Sources)
         {
             var s = rs.Source;
             bool hasBaseline = allDbFiles.TryGetValue(s.SourceId, out var dbFiles);
             dbFiles ??= new List<ModFileRow>();
             var info = new SourceInfoRow(s.SourceId, s.Kind, s.PackageId, s.Name, s.Version, s.RootPath,
                 s.GameVersion, s.SelectionBasis, s.SelectedFolders, s.Warnings, s.Status, 0, 0, "");
-            mods.Add(InspectSource(info, dbFiles, codeIndexed, active, targetVersion, hasBaseline));
+            mods.Add(InspectSource(info, dbFiles, codeIndexed, ctx.Active, ctx.TargetVersion, hasBaseline));
         }
 
         return new ModsStatusReport(
             store.DbPath, store.OverlayPath, DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"),
-            gameDir, modsConfig, targetVersion, codeIndexed,
+            ctx.GameDir, ctx.ModsConfig, ctx.TargetVersion, codeIndexed,
             mods.Count,
             mods.Count(m => m.EnabledInConfig),
             mods.Count(m => m.UpdateState == "updated"),
