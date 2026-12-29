@@ -54,6 +54,7 @@ Mod code behavior (phase 12, opt-in):
 - Diagnostics/profiling: `Waylith.Profiling.FrameProfiler`, `VramProfiler`, `Waylith.Diagnostics.*`.
 - `Waylith.Jobs`, `Waylith.Audio`, `Waylith.Assets` for specialized engine work.
 - Host ImGui samples (`game.rimworld-host`, namespace `RimWorldWaylith.Imgui`): `ImGuiHost` (`BeginFrame`/`EndFrame`/`Render`), `ImGuiRenderFeature` (engine `IRenderFeature`), `ImguiDispatch`, `ImGuiDrawSnapshot`, `StandaloneDrawList`, `ImGuiVulkanRenderer`. These are host/internal sample types, not a stable public Mod API; search `rim_search(query="ImGuiHost ImGuiRenderFeature", source="game.rimworld-host")` and read full definitions before use.
+- Native 2D/batch rendering entry points seen in this version include `Waylith.Rendering.MeshBatchRenderer`, `RenderTextureBatch`, `RenderTextureDrawFeature`, `MeshDrawSubmission`; host ImGui has `StandaloneDrawList`. Treat “原生 2D 批量绘制 / native 2D batch / no Unity” as direct Waylith, not `UnityEngine`/`Verse.DrawBatch`; verify the current signatures with MCP before coding.
 
 Host integration example (search/read it via MCP in `game.rimworld-host`):
 

@@ -47,5 +47,5 @@ $exe = "E:\KMODS\rimcp_v3\src\RimcpV3.Probe\bin\Release\net8.0\RimcpV3.Probe.exe
 
 ## Skill contents
 
-- `rimworld-modding/SKILL.md` — usage rules, MCP tool table, source map, workflows, hybrid decision tree (including engine-level ImGui UI), direct Waylith constraints, anti-patterns.
+- `rimworld-modding/SKILL.md` — usage rules, MCP tool table, source map, workflows, hybrid decision tree (including engine-level ImGui UI and native 2D batch drawing), direct Waylith constraints, official-engine update workflow, anti-patterns.
 - `rimworld-modding/references/hybrid-waylith.md` — evidence counts, engine API entry points, source IDs/ref formats, net10 compile constraints, CLI rebuild commands and query recipes.

@@ -89,6 +89,15 @@ If the user explicitly asks for **Waylith / 引擎层 UI / ImGui / standalone en
 3. Host ImGui types live under `RimWorldWaylith.Imgui` in `RimWorld.dll` and are **host/internal sample APIs**, not a stable public mod contract. Keep them behind a thin adapter, clean up features/handles on unload, and respect the render/main-thread rules above.
 4. If "build UI" means normal in-game windows/widgets/dialogs, use `Verse.Window` / `Dialog_*` / `Widgets` from `game.assembly-csharp` + `game.unity-stubs` instead.
 
+### 5. Native 2D batch drawing / "原生 2D 批量绘制"
+
+When the user says **原生 2D 批量绘制 / native 2D batching / raw/native engine drawing / 不走 Unity / 绕过 UnityStubs**, treat this as a direct Waylith engine task, not a UnityStubs task:
+
+1. Search the engine and host sources explicitly: `rim_search(query="MeshBatchRenderer RenderTextureBatch MeshDrawSubmission", source="game.waylith")` and `rim_search(query="ImGui DrawList StandaloneDrawList", source="game.rimworld-host")`.
+2. Read the complete current definitions before coding. Likely entry points in this version include `Waylith.Rendering.MeshBatchRenderer`, `RenderTextureBatch`, `RenderTextureDrawFeature`, `MeshDrawSubmission`, `Waylith.Rendering.FrameRenderer`/`IRenderFeature`/`IRenderPass`, and host ImGui `StandaloneDrawList`/`ImGuiDrawSnapshot`. Do not assume any of these signatures; verify by full source read.
+3. Do **not** substitute `UnityEngine.Graphics`/`GL`/sprite batching or `Verse.DrawBatch` unless the user actually asks for RimWorld's in-game drawing helper. State explicitly in the answer that the chosen path is Waylith native drawing and which engine types it uses.
+4. Native drawing is render-thread/frame-lifecycle sensitive: keep resources and callbacks owned by a thin adapter, respect `EngineApplication` thread boundaries, and remove/dispose features on unload.
+
 ## Hybrid decision tree: game API vs direct Waylith
 
 Use **RimWorld/UnityStubs** when the task is:
@@ -113,6 +122,15 @@ If unsure, use the game API; search whether Ludeon's `RimWorldWaylith.*` host al
 - **Registry limits:** `RenderPassRegistry.Register(name)` gives a byte pass id. `LayerPassRouter` has a fixed internal registration array in the current engine; do not register unbounded layer routes from a mod—prefer one named pass/feature owned by your mod.
 - **Stability:** Waylith APIs are shipped as public managed types but are not documented as a versioned mod contract. Guard with version checks and test after game updates; keep direct calls in a thin adapter so gameplay code stays on stable RimWorld/UnityStubs APIs.
 - **Resource ownership:** do not mix raw Waylith GPU resource lifetimes with `UnityStubs` Texture/Mesh/Material objects without an explicit owner; the game manages its own allocations.
+
+### When the official game / Waylith engine updates
+
+Waylith is shipped inside the RimWorld install, not as a separate package. After Steam/game files update, the MCP catalog still points at the previous DLLs/XML until rebuilt:
+
+1. Update the game through Steam and confirm the game root contains the new `Waylith.dll`, `Waylith.*.dll`, `UnityStubs.dll`, `RimWorld.dll`, `Assembly-CSharp.dll` and `Data/`.
+2. Start the dashboard and click **全量重建** (or run `pack --db ... --overlay ... --game <new game dir> --include-engine --include-mod-code --include-nested --include-cross-graph`). This reindexes all engine/DLC/Mod sources from the new DLLs, clears old per-source overlay replacements/type cache and rehydrates the new types.
+3. Verify with `rim_status`/`rim_sources` and read key changed Waylith types; if the MCP process still serves old data, reconnect/restart the MCP client.
+4. Recheck mod code compiled against direct Waylith APIs; host/internal types such as `RimWorldWaylith.Imgui.*` are not stable public contracts.
 
 Verified compile-only example (conceptual; adapt to your feature):
 
