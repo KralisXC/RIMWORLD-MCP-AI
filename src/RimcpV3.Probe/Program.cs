@@ -471,6 +471,14 @@ internal static class Program
         store.SetMeta("edges_total", store.CountEdges().ToString());
         store.SetMeta("finished_at", DateTimeOffset.UtcNow.ToString("O"));
         store.Checkpoint();
+        try
+        {
+            DllVersionInspector.RecordBaseline(db, game);
+        }
+        catch (Exception ex)
+        {
+            allWarnings.Add("DLL baseline not recorded: " + ex.Message);
+        }
         total.Stop();
 
         int typeCount = store.CountSymbols("CsClass") + store.CountSymbols("CsStruct") + store.CountSymbols("CsInterface") + store.CountSymbols("CsEnum");

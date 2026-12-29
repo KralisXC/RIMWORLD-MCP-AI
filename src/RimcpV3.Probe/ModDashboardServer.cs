@@ -23,6 +23,8 @@ public static class ModDashboardServer
         public RuntimePaths Paths = null!;
         public ModsStatusReport Report = null!;
         public ModHistoryFile History = null!;
+        public DllVersionReport DllReport = null!;
+        public string DllBaselinePath = "";
         public bool ActionRunning;
         public string? ActionKind;
         public string? ActionTarget;
@@ -70,6 +72,7 @@ public static class ModDashboardServer
             LocalMods = initial.LocalMods,
             Workshop = initial.Workshop ?? "",
         };
+        state.DllBaselinePath = DllVersionInspector.BaselinePathForDb(dbPath);
         string settingsPath = Path.Combine(Path.GetDirectoryName(dbPath) ?? Environment.CurrentDirectory, "rimcp-paths.cmd");
 
         // Initial scan; do not create history on startup (recording is manual).
@@ -177,6 +180,7 @@ public static class ModDashboardServer
             lock (gate) store = state.Store ?? throw new InvalidOperationException("Catalog is temporarily unavailable.");
             var report = ModStatusInspector.Inspect(store, state.Paths.ToOptions());
             var history = ModHistoryStore.Load(historyPath);
+            var dllReport = DllVersionInspector.Inspect(state.Paths.Game, state.DllBaselinePath);
             bool changed = false;
             if (recordHistory)
             {
@@ -187,6 +191,7 @@ public static class ModDashboardServer
             {
                 state.Report = report;
                 state.History = history;
+                state.DllReport = dllReport;
             }
             return changed;
         }
@@ -316,12 +321,14 @@ public static class ModDashboardServer
             }
             var report = ModStatusInspector.Inspect(reopened, state.Paths.ToOptions());
             var history = ModHistoryStore.Load(historyPath);
+            var dllReport = DllVersionInspector.Inspect(state.Paths.Game, state.DllBaselinePath);
             bool changed = ModHistoryStore.Apply(history, report);
             if (changed) ModHistoryStore.Save(historyPath, history);
             lock (gate)
             {
                 state.Report = report;
                 state.History = history;
+                state.DllReport = dllReport;
             }
             return $"全量重建完成：{report.ModCount} 个来源，已更新/变化 {report.UpdatedCount} 项";
         }
@@ -352,12 +359,14 @@ public static class ModDashboardServer
             var res = SingleSourceRebuilder.Rebuild(store, state.Paths.ToOptions(), sourceId);
             var report = ModStatusInspector.Inspect(store, state.Paths.ToOptions());
             var history = ModHistoryStore.Load(historyPath);
+            var dllReport = DllVersionInspector.Inspect(state.Paths.Game, state.DllBaselinePath);
             bool changed = ModHistoryStore.Apply(history, report);
             if (changed) ModHistoryStore.Save(historyPath, history);
             lock (gate)
             {
                 state.Report = report;
                 state.History = history;
+                state.DllReport = dllReport;
             }
             string warn = res.Warnings.Count > 0 ? $"（{res.Warnings.Count} 条警告）" : "";
             return $"已完整重建 {res.Name}：XML {res.XmlFiles}，DLL {res.CodeAssemblies}，源码 {res.SourceFiles}，符号 {res.Symbols}，边 {res.Edges}，{res.ElapsedSeconds:0.0}s{warn}";
@@ -395,10 +404,12 @@ public static class ModDashboardServer
             store.Checkpoint();
             var report = ModStatusInspector.Inspect(store, state.Paths.ToOptions());
             var history = ModHistoryStore.Load(historyPath);
+            var dllReport = DllVersionInspector.Inspect(state.Paths.Game, state.DllBaselinePath);
             lock (gate)
             {
                 state.Report = report;
                 state.History = history;
+                state.DllReport = dllReport;
             }
             return $"已删除索引：{displayName}（符号 {symbols}，文件 {files}，边 {edges}）";
         }
@@ -467,6 +478,7 @@ public static class ModDashboardServer
             }
             ModsStatusReport report;
             ModHistoryFile history;
+            DllVersionReport dllReport;
             try
             {
                 store.SetMeta("game_dir", next.Game);
@@ -475,6 +487,7 @@ public static class ModDashboardServer
                 store.SetMeta("workshop_root", next.Workshop);
                 report = ModStatusInspector.Inspect(store, next.ToOptions());
                 history = ModHistoryStore.Load(historyPath);
+                dllReport = DllVersionInspector.Inspect(next.Game, state.DllBaselinePath);
             }
             catch
             {
@@ -486,6 +499,7 @@ public static class ModDashboardServer
             {
                 state.Report = report;
                 state.History = history;
+                state.DllReport = dllReport;
             }
             return "目录已保存并重新扫描";
         }
@@ -537,7 +551,7 @@ public static class ModDashboardServer
                         html = ModDashboardRenderer.RenderHtml(state.Report, state.History,
                             intervalSeconds, historyPath, state.ActionMessage, state.ActionRunning, state.ActionOk,
                             state.Paths.Game, state.Paths.LocalMods, state.Paths.Workshop, state.Paths.ModsConfig,
-                            settingsPath);
+                            settingsPath, state.DllReport);
                     }
                     await WriteTextAsync(stream, 200, "text/html; charset=utf-8", html, headOnly);
                     return;
@@ -554,6 +568,13 @@ public static class ModDashboardServer
                     }
                     await WriteTextAsync(stream, 200, "text/html; charset=utf-8", html, headOnly,
                         extraHeaders: $"X-Generated-At: {stamp}\r\n");
+                    return;
+                }
+                if (path == "/dlls" || path == "/dlls.html")
+                {
+                    string html;
+                    lock (gate) html = ModDashboardRenderer.RenderDllPage(state.DllReport);
+                    await WriteTextAsync(stream, 200, "text/html; charset=utf-8", html, headOnly);
                     return;
                 }
                 if (path == "/record" && method == "POST")

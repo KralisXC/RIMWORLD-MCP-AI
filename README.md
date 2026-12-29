@@ -83,6 +83,7 @@ MCP 共 8 个工具：`rim_status`、`rim_sources`、`rim_search`、`rim_read_so
 - **删除索引**（仅 Mod）：从本地知识库删除该来源的索引，不删除磁盘上的 Mod 文件；如果 Mod 仍在并启用，下次刷新会以未索引状态重新出现
 - **记录当前版本**：把当前状态追加到本地版本历史
 - **目录设置**：直接在页面上修改游戏目录、本地 Mod 目录、创意工坊目录和 `ModsConfig.xml`，保存后立即重新扫描，不需要重启
+- **DLL 版本页**：查看 `Assembly-CSharp.dll`、`Waylith*.dll`、`Brutal*.dll`、`UnityStubs.dll`、`RimWorld.dll` 等官方 DLL 的版本与 SHA-256 指纹；有 DLL 变化时看板顶部会提示，基线由全量重建/首次运行写入
 
 看板默认从 `5188` 起自动选择可用端口，监听 `127.0.0.1`，自动刷新；预览图直接读取各来源的 `About` 目录，不复制保存。看板不访问 Steam，只查看本机文件变化。
 

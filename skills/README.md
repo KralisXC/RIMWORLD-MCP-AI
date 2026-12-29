@@ -12,24 +12,25 @@
 
 ```powershell
 # base pack (unhydrated) + local overlay (hydrated type source); --include-engine adds Waylith/UnityStubs/RimWorld host sources.
-RimcpV3.Probe.exe pack `
-  --db E:\KMODS\rimcp_v3\data\rimworld_base.db `
-  --overlay E:\KMODS\rimcp_v3\data\rimworld_local.db `
-  --game "E:\SteamLibrary\steamapps\common\RimWorld" `
+.\src\RimcpV3.Probe\bin\Release\net8.0\RimcpV3.Probe.exe pack `
+  --db .\data\rimworld_base.db `
+  --overlay .\data\rimworld_local.db `
+  --game "<RimWorld目录>" `
+  --workshop "<创意工坊目录>" `
   --include-engine --include-mod-code --include-nested --include-cross-graph `
-  --out E:\KMODS\rimcp_v3\data\hybrid_pack.json
+  --out .\data\hybrid_pack.json
 ```
 
 - This is the "clean machine" path: no dnSpy tree needed. On the i7-1065G7 machine a full hybrid `pack ... --overlay` with engine, mod code, nested types and cross-assembly graph took about 4 minutes (244 s, peak ~880 MB, 9 sources in the minimal fixture, 112,937 symbols, 296,978 edges).
 - Later game updates: run `apply-base --db ... --new-base <new pack> --overlay ...` to keep your overlay/local mod updates; then re-hydrate from the new game DLLs (`pack --include-engine` already does both).
 - `--include-engine` adds sources: `game.waylith`, `game.waylith-unitycompat`, `game.waylith-windowing`, `game.unity-stubs`, `game.rimworld-host`, `game.waylith-injection`, `game.waylith-prepatchercompat`. Without it, rimcp_v3 behaves like before (no engine sources).
 - `--include-mod-code` indexes selected local/workshop mods' `Assemblies/*.dll` and `Source/**/*.cs`; `--include-nested` adds nested types; `--include-cross-graph` merges intra- and cross-assembly static edges across all indexed code assemblies. All flags are optional and change counts/build time.
-- A local `mods --serve` command shows the original game, DLC and Mods, local changes, format checks and About preview images. The root `rimcp.cmd` launches the live dashboard; the page can edit/save game and Mod directories, fully rebuild one source or all, and delete a Mod's index. History is local and manual only. It is a CLI tool, not an MCP tool.
+- A local `mods --serve` command shows the original game, DLC and Mods, local changes, format checks and About preview images. The root `rimcp.cmd` launches the live dashboard; the page can edit/save game and Mod directories, fully rebuild one source or all, and delete a Mod's index. A separate `DLL 版本` page tracks official engine/game DLL versions and SHA-256 fingerprints, with a top warning when they differ from the local baseline. History is local and manual only. It is a CLI tool, not an MCP tool.
 
 ## MCP server
 
 ```powershell
-RimcpV3.Probe.exe mcp --db E:\KMODS\rimcp_v3\data\rimworld_base.db --overlay E:\KMODS\rimcp_v3\data\rimworld_local.db --workspace my-workspace.json
+.\src\RimcpV3.Probe\bin\Release\net8.0\RimcpV3.Probe.exe mcp --db .\data\rimworld_base.db --overlay .\data\rimworld_local.db --workspace .\examples\workspace.current.json
 ```
 
 - `activeMods` in the workspace controls XML mod sources; first-party code sources (game logic + engine sources) stay searchable under any workspace.
@@ -38,7 +39,7 @@ RimcpV3.Probe.exe mcp --db E:\KMODS\rimcp_v3\data\rimworld_base.db --overlay E:\
 ## CLI fallback (if MCP tools are not attached)
 
 ```powershell
-$exe = "E:\KMODS\rimcp_v3\src\RimcpV3.Probe\bin\Release\net8.0\RimcpV3.Probe.exe"
+$exe = ".\src\RimcpV3.Probe\bin\Release\net8.0\RimcpV3.Probe.exe"
 & $exe search    --db <base> --overlay <local> --workspace <ws> --query "FrameRenderer AddFeature" --source game.waylith --limit 10 --out result.json
 & $exe read      --db <base> --overlay <local> --ref "cs:Waylith!Waylith.Rendering.FrameRenderer" --out source.json
 & $exe effective --db <base> --overlay <local> --workspace <ws> --def-type ThingDef --name Door --out effective.json

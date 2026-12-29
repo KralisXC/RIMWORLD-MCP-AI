@@ -29,7 +29,8 @@ public static class ModDashboardRenderer
 
     public static string RenderHtml(ModsStatusReport report, ModHistoryFile? history,
         int refreshSeconds, string? historyPath, string? actionMessage, bool actionRunning, bool? actionOk,
-        string gameDir, string localMods, string? workshop, string modsConfig, string settingsPath)
+        string gameDir, string localMods, string? workshop, string modsConfig, string settingsPath,
+        DllVersionReport dllReport)
     {
         var sb = new StringBuilder(65536);
         sb.AppendLine("<!doctype html>");
@@ -94,13 +95,24 @@ public static class ModDashboardRenderer
         .settings-actions { display:flex; align-items:center; gap:10px; margin-top:10px; flex-wrap:wrap; }
         .settings-msg { font-size:12px; color:var(--muted); }
         .settings-msg.ok { color:var(--ok); } .settings-msg.bad { color:var(--bad); }
+        .dll-alert { display:block; padding:10px 14px; margin-bottom:14px; border-radius:9px; background:#fff7ed; border:1px solid #fdba74; color:#9a3412; font-weight:650; text-decoration:none; }
+        .dll-alert:hover { background:#ffedd5; }
+        a.btn { text-decoration:none; color:var(--ink); display:inline-flex; align-items:center; }
         """);
         sb.AppendLine("</style></head><body>");
-        sb.AppendLine("<div class=\"head\"><h1>RimCP v3 · Mod 状态看板</h1><span id=\"live\" class=\"live wait\">连接中…</span><button id=\"record\" class=\"btn\" title=\"手动把当前状态追加到本地版本记录\">记录当前版本</button><button id=\"rebuild-all\" class=\"btn\" title=\"按当前选择的目录全量重建全部来源（pack）\">全量重建</button></div>");
+        if (dllReport.AttentionCount > 0)
+        {
+            sb.Append("<a class=\"dll-alert\" href=\"/dlls\">检测到引擎 / DLL 更新：")
+                .Append(dllReport.ChangedCount).Append(" 个版本或指纹变化")
+                .Append(dllReport.NewCount > 0 ? "、" + dllReport.NewCount + " 个新增" : "")
+                .Append(dllReport.MissingCount > 0 ? "、" + dllReport.MissingCount + " 个缺失" : "")
+                .Append("。点击查看 DLL 版本与指纹页 →</a>").AppendLine();
+        }
+        sb.AppendLine("<div class=\"head\"><h1>RimCP v3 · Mod 状态看板</h1><span id=\"live\" class=\"live wait\">连接中…</span><button id=\"record\" class=\"btn\" title=\"手动把当前状态追加到本地版本记录\">记录当前版本</button><button id=\"rebuild-all\" class=\"btn\" title=\"按当前选择的目录全量重建全部来源（pack）\">全量重建</button><a class=\"btn\" href=\"/dlls\" title=\"查看 Waylith / Assembly-CSharp 等 DLL 的版本与 SHA-256 指纹\">DLL 版本</a></div>");
         sb.Append("<div class=\"sub\">实时查看本机状态 · 每 ").Append(refreshSeconds).Append(" 秒刷新 · 最近扫描 <span id=\"stamp\">")
             .Append(H(report.GeneratedAt)).Append("</span> · 目标版本 ").Append(H(report.TargetVersion))
-            .Append(" · 数据库 ").Append(H(report.DbPath)).Append(report.OverlayPath is null ? "" : " + overlay " + H(report.OverlayPath))
-            .Append(historyPath is null ? "" : " · 历史 " + H(historyPath))
+            .Append(" · 数据库 ").Append(H(DisplayPath(report.DbPath))).Append(report.OverlayPath is null ? "" : " + overlay " + H(DisplayPath(report.OverlayPath)))
+            .Append(historyPath is null ? "" : " · 历史 " + H(DisplayPath(historyPath)))
             .Append("<br>页面只读文件；更新 Mod 文件需手动操作。点击“重建此 Mod/来源”只会完整重建该项（XML+DLL+源码），不会更新其他项；“全量重建”会重建全部并预热，可能需要几分钟。</div>").AppendLine();
         sb.AppendLine("<details class=\"settings\"><summary>目录设置（游戏 / 本地 Mod / 创意工坊 / ModsConfig）</summary>");
         sb.AppendLine("<div class=\"settings-grid\">");
@@ -110,7 +122,7 @@ public static class ModDashboardRenderer
         sb.Append("<label>ModsConfig.xml<input id=\"set-modsconfig\" value=\"").Append(H(modsConfig)).AppendLine("\"></label>");
         sb.AppendLine("</div>");
         sb.AppendLine("<div class=\"settings-actions\"><button id=\"save-settings\" class=\"btn\">保存并重新扫描</button><span id=\"settings-msg\" class=\"settings-msg\"></span></div>");
-        sb.Append("<div class=\"small muted\" style=\"margin-top:6px\">保存后会写入 ").Append(H(settingsPath)).AppendLine(" 并立即重新扫描当前目录；不会修改 Mod 文件。</div>");
+        sb.Append("<div class=\"small muted\" style=\"margin-top:6px\">保存后会写入 ").Append(H(DisplayPath(settingsPath))).AppendLine(" 并立即重新扫描当前目录；不会修改 Mod 文件。</div>");
         sb.AppendLine("</details>");
         sb.AppendLine("<div id=\"app\">");
         sb.Append(RenderFragment(report, history, actionMessage, actionRunning, actionOk));
@@ -484,6 +496,146 @@ public static class ModDashboardRenderer
         if (history is not null && history.Mods.TryGetValue(sourceId, out var entry) && entry.Snapshots.Count > 0)
             return RecordDate(entry.Snapshots[^1].At);
         return RecordDate(fallbackAt);
+    }
+
+    public static string RenderDllPage(DllVersionReport r)
+    {
+        var sb = new StringBuilder(32768);
+        sb.AppendLine("<!doctype html>");
+        sb.AppendLine("<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">");
+        sb.AppendLine("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
+        sb.AppendLine("<meta http-equiv=\"refresh\" content=\"10\">");
+        sb.AppendLine("<title>RimCP v3 · 引擎 / DLL 版本与指纹</title>");
+        sb.AppendLine("<style>");
+        sb.AppendLine("""
+        :root { color-scheme: light; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f1f5f9; --card:#fff; --ok:#047857; --okbg:#d1fae5; --warn:#b45309; --warnbg:#fef3c7; --bad:#b91c1c; --badbg:#fee2e2; --accent:#2563eb; --accentbg:#dbeafe; }
+        * { box-sizing: border-box; }
+        body { margin:0; padding:28px; background:var(--bg); color:var(--ink); font: 14px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+        .head { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+        h1 { margin:0 0 4px; font-size:24px; } .sub { color:var(--muted); font-size:12px; margin-bottom:16px; word-break:break-all; }
+        .btn { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 12px; cursor:pointer; font:inherit; color:var(--ink); text-decoration:none; display:inline-flex; align-items:center; }
+        .alert { padding:10px 14px; border-radius:9px; margin-bottom:14px; background:var(--warnbg); border:1px solid #fdba74; color:#9a3412; font-weight:650; }
+        .alert.ok { background:var(--okbg); border-color:#a7f3d0; color:var(--ok); }
+        .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; margin-bottom:16px; }
+        .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+        .card .label { color:var(--muted); font-size:12px; } .card .num { font-size:22px; font-weight:700; margin-top:2px; }
+        .tablewrap { overflow-x:auto; border-radius:10px; border:1px solid var(--line); background:var(--card); }
+        table { width:100%; border-collapse:collapse; min-width:1400px; }
+        th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+        th { font-size:12px; color:var(--muted); background:#f8fafc; position:sticky; top:0; }
+        tr:last-child td { border-bottom:0; }
+        tr.changed td { background:#fffbeb; } tr.missing td { background:#fef2f2; } tr.new td { background:#eff6ff; }
+        .name { font-weight:650; word-break:break-all; }
+        .small { color:var(--muted); font-size:12px; word-break:break-all; }
+        .mono, .hash { font-family:Consolas, "Courier New", monospace; font-size:11px; word-break:break-all; }
+        .hash { color:#334155; max-width:230px; }
+        .version { word-break:break-all; max-width:230px; font-family:Consolas, "Courier New", monospace; font-size:12px; }
+        .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:650; white-space:nowrap; }
+        .b-ok { color:var(--ok); background:var(--okbg); } .b-warn { color:var(--warn); background:var(--warnbg); } .b-bad { color:var(--bad); background:var(--badbg); } .b-info { color:var(--accent); background:var(--accentbg); }
+        .muted { color:var(--muted); }
+        """);
+        sb.AppendLine("</style></head><body>");
+        sb.AppendLine("<div class=\"head\"><h1>RimCP v3 · 引擎 / DLL 版本与指纹</h1><a class=\"btn\" href=\"/\">← 返回看板</a></div>");
+        sb.Append("<div class=\"sub\">游戏目录 ").Append(H(DisplayPath(r.GameDir)))
+            .Append(" · 扫描时间 ").Append(H(r.GeneratedAt))
+            .Append(" · 基线记录时间 ").Append(H(string.IsNullOrWhiteSpace(r.BaselineRecordedAt) ? "未记录" : r.BaselineRecordedAt))
+            .Append(" · 基线文件 ").Append(H(DisplayPath(r.BaselinePath)))
+            .Append("<br>基线由全量构建/首次运行写入。官方 Waylith 或游戏更新后，这里会显示变化；请回到看板执行“全量重建”来更新索引和基线。页面每 10 秒自动刷新。</div>").AppendLine();
+        if (r.AttentionCount > 0)
+        {
+            sb.Append("<div class=\"alert\">检测到 ")
+                .Append(r.ChangedCount).Append(" 个 DLL 已更新、")
+                .Append(r.NewCount).Append(" 个新增、")
+                .Append(r.MissingCount).Append(" 个缺失。请返回看板执行“全量重建”。</div>").AppendLine();
+        }
+        else
+        {
+            sb.AppendLine("<div class=\"alert ok\">当前 DLL 版本与指纹与本地基线一致。</div>");
+        }
+        foreach (string note in r.Notes)
+            sb.Append("<div class=\"small muted\">").Append(H(note)).AppendLine("</div>");
+        sb.AppendLine("<div class=\"cards\">");
+        void Card(string label, int num) => sb.Append("<div class=\"card\"><div class=\"label\">").Append(H(label)).Append("</div><div class=\"num\">").Append(num).AppendLine("</div></div>");
+        Card("跟踪的 DLL", r.Total);
+        Card("一致", r.Total - r.AttentionCount);
+        Card("已更新", r.ChangedCount);
+        Card("新增", r.NewCount);
+        Card("缺失", r.MissingCount);
+        sb.AppendLine("</div>");
+        sb.AppendLine("<div class=\"tablewrap\"><table><thead><tr><th>DLL / 类别</th><th>当前版本</th><th>当前 SHA-256 指纹</th><th>基线版本</th><th>基线 SHA-256 指纹</th><th>状态 / 变化</th></tr></thead><tbody>");
+        foreach (var row in r.Dlls)
+        {
+            string cls = row.State is "changed" or "new" or "missing" ? row.State : "";
+            (string badge, string badgeCls) = row.State switch
+            {
+                "changed" => ("已更新", "b-warn"),
+                "new" => ("新增", "b-info"),
+                "missing" => ("缺失", "b-bad"),
+                _ => ("一致", "b-ok"),
+            };
+            sb.Append("<tr class=\"").Append(cls).Append("\">");
+            sb.Append("<td><div class=\"name\">").Append(H(row.FileName)).Append("</div><div class=\"small\">")
+                .Append(H(row.Category)).Append(" · ").Append(row.Bytes is null ? "当前缺失" : Mass(row.Bytes.Value)).Append("</div>");
+            if (!string.IsNullOrWhiteSpace(row.LastWriteTime))
+                sb.Append("<div class=\"small\">修改时间 ").Append(H(row.LastWriteTime)).Append("</div>");
+            sb.Append("</td>");
+            sb.Append("<td>").Append(VersionCell(row.ProductVersion, row.FileVersion, row.AssemblyVersion)).Append("</td>");
+            sb.Append("<td>").Append(HashCell(row.Sha256)).Append("</td>");
+            sb.Append("<td>").Append(VersionCell(row.BaseProductVersion, row.BaseFileVersion, row.BaseAssemblyVersion)).Append("</td>");
+            sb.Append("<td>").Append(HashCell(row.BaseSha256)).Append("</td>");
+            sb.Append("<td><span class=\"badge ").Append(badgeCls).Append("\">").Append(badge).Append("</span>");
+            if (!string.IsNullOrWhiteSpace(row.ChangeSummary))
+                sb.Append("<div class=\"small\">").Append(H(row.ChangeSummary)).Append("</div>");
+            sb.Append("</td></tr>");
+        }
+        sb.AppendLine("</tbody></table></div>");
+        sb.AppendLine("</body></html>");
+        return sb.ToString();
+    }
+
+    private static string VersionCell(string? product, string? file, string? assembly)
+    {
+        string main = !string.IsNullOrWhiteSpace(product) ? product!
+            : !string.IsNullOrWhiteSpace(file) ? file!
+            : !string.IsNullOrWhiteSpace(assembly) ? assembly! : "";
+        if (string.IsNullOrWhiteSpace(main)) return "<span class=\"muted\">—</span>";
+        var sb = new StringBuilder();
+        sb.Append("<div class=\"version\" title=\"").Append(H(main)).Append("\">").Append(H(main)).Append("</div>");
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(assembly) && !string.Equals(assembly, main, StringComparison.Ordinal))
+            parts.Add("程序集 " + assembly);
+        if (!string.IsNullOrWhiteSpace(file) && !string.Equals(file, main, StringComparison.Ordinal))
+            parts.Add("文件 " + file);
+        if (parts.Count > 0)
+            sb.Append("<div class=\"small\">").Append(H(string.Join(" · ", parts))).Append("</div>");
+        return sb.ToString();
+    }
+
+    private static string HashCell(string? hash)
+        => string.IsNullOrWhiteSpace(hash)
+            ? "<span class=\"muted\">—</span>"
+            : "<div class=\"hash\" title=\"" + H(hash) + "\">" + H(hash) + "</div>";
+
+    private static string Mass(long bytes)
+    {
+        if (bytes >= 1024 * 1024) return (bytes / 1024.0 / 1024.0).ToString("0.##") + " MB";
+        if (bytes >= 1024) return (bytes / 1024.0).ToString("0.#") + " KB";
+        return bytes + " B";
+    }
+
+    private static string DisplayPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        try
+        {
+            string full = Path.GetFullPath(path);
+            string cwd = Path.GetFullPath(Environment.CurrentDirectory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (full.StartsWith(cwd + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return Path.GetRelativePath(cwd, full);
+            return path;
+        }
+        catch { return path; }
     }
 
     public static string? ImageContentType(string path)

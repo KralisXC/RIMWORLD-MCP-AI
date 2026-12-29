@@ -17,6 +17,7 @@ Use this skill whenever you are asked to write, modify, explain, or debug a RimW
 4. **Distinguish static evidence from runtime behavior.** `rim_effective_def` is a static Def/patch/inheritance view, not a running game. Unsupported patch operations or issues are reported explicitly; do not pretend they were applied.
 5. **Cite what you used** in your answer: stable refs, source ids and XML file paths from tool results.
 6. **Mod code lives under the mod's source id**: Mod DLL types have refs `cs:<AssemblyName>!<TypeName>` (nested types use `Outer/Inner`), and shipped raw `.cs` files use `src:<modSourceId>!<relPath>` with kind `CsSourceFile`. Search the mod source explicitly when a workspace disables it.
+7. **"原生引擎 / 原生 / native engine / 原生绘制" normally means Waylith.** In this project, 原生引擎、底层引擎、原生绘制、原生 2D 批量绘制、native rendering 等说法默认映射到 `game.waylith`（以及宿主 `game.rimworld-host` 的引擎集成示例），不是 `UnityStubs` / `UnityEngine` 兼容层。只有用户明确说“Unity API / 普通游戏 UI / Verse”时才走兼容层；不确定时先按 Waylith 引擎层查源码，并在回答中说明你采用的路由。
 
 ## Tool surface (MCP)
 
