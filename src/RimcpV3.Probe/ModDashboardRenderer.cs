@@ -341,9 +341,22 @@ public static class ModDashboardRenderer
                 _ => "<span class=\"badge b-ok\">正常</span>",
             };
             string enabledBadge = m.EnabledInConfig ? "<span class=\"badge b-ok\">启用</span>" : "<span class=\"badge b-muted\">未启用</span>";
-            string ver = H(m.IndexedVersion ?? "未标注");
-            if (!string.Equals(m.IndexedVersion, m.CurrentVersion, StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(m.CurrentVersion))
-                ver += " → " + H(m.CurrentVersion);
+            string ver;
+            if (!string.IsNullOrWhiteSpace(m.IndexedVersion))
+            {
+                ver = H(m.IndexedVersion);
+                if (!string.Equals(m.IndexedVersion, m.CurrentVersion, StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(m.CurrentVersion))
+                    ver += " → " + H(m.CurrentVersion);
+            }
+            else if (!string.IsNullOrWhiteSpace(m.CurrentVersion))
+            {
+                ver = H(m.CurrentVersion);
+            }
+            else
+            {
+                ver = "<span title=\"未获取到 modVersion，按本地记录日期显示\">" +
+                      H(LatestRecordDate(history, m.SourceId, r.GeneratedAt)) + "</span>";
+            }
             string summary = m.UpdateState == "updated"
                 ? $"XML +{m.AddedXml} ~{m.ChangedXml} -{m.DeletedXml}；代码 +{m.AddedCode} ~{m.ChangedCode} -{m.DeletedCode}；元数据 {m.MetadataChanges}"
                 : (m.UpdateState == "missing" ? "来源目录不存在" : "索引文件与当前磁盘一致");
@@ -440,8 +453,11 @@ public static class ModDashboardRenderer
             string isUpLabel = snap.UpdateState == "up_to_date" ? "已同步" : (snap.UpdateState == "missing" ? "路径缺失" : "有更新/变化");
             string fmt = snap.FormatState == "ok" ? "b-ok" : (snap.FormatState == "invalid" ? "b-bad" : "b-warn");
             string fmtLabel = snap.FormatState == "ok" ? "正常" : (snap.FormatState == "invalid" ? "格式错误" : "格式警告");
-            sb.Append("<li><span class=\"mono\">").Append(H(snap.At)).Append("</span> <span class=\"badge b-muted\">版本 ")
-                .Append(H(string.IsNullOrWhiteSpace(snap.Version) ? "未标注" : snap.Version)).Append("</span> <span class=\"badge ").Append(isUp).Append("\">")
+            string versionLabel = string.IsNullOrWhiteSpace(snap.Version)
+                ? "记录 " + RecordDate(snap.At)
+                : "版本 " + snap.Version;
+            sb.Append("<li><span class=\"mono\">").Append(H(snap.At)).Append("</span> <span class=\"badge b-muted\">")
+                .Append(H(versionLabel)).Append("</span> <span class=\"badge ").Append(isUp).Append("\">")
                 .Append(isUpLabel).Append("</span> <span class=\"badge ").Append(fmt).Append("\">").Append(fmtLabel).Append("</span>")
                 .Append("<div class=\"small\">XML ").Append(snap.XmlFiles).Append(" · 代码 ").Append(snap.CodeFiles)
                 .Append(" · 变化 ").Append(snap.ChangeCount).Append(" · 指纹 ").Append(H(ShortHash(snap.Fingerprint))).Append("</div>");
@@ -459,6 +475,16 @@ public static class ModDashboardRenderer
     }
 
     private static string ShortHash(string hash) => hash.Length <= 12 ? hash : hash[..12];
+
+    private static string RecordDate(string? at)
+        => string.IsNullOrWhiteSpace(at) ? "" : (at.Length >= 10 ? at[..10] : at);
+
+    private static string LatestRecordDate(ModHistoryFile? history, string sourceId, string fallbackAt)
+    {
+        if (history is not null && history.Mods.TryGetValue(sourceId, out var entry) && entry.Snapshots.Count > 0)
+            return RecordDate(entry.Snapshots[^1].At);
+        return RecordDate(fallbackAt);
+    }
 
     public static string? ImageContentType(string path)
         => Path.GetExtension(path).ToLowerInvariant() switch
