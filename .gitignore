@@ -8,6 +8,8 @@ obj/
 # Generated catalogs / local data (recreate with pack/build)
 data/
 raw/
+# Local-only development reports and eval material (never publish)
+docs/
 *.db
 *.db-wal
 *.db-shm

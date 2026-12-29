@@ -194,6 +194,7 @@ Waylith 是 RimWorld 1.7 的自研引擎（基于 BRUTAL，.NET 10）。`UnitySt
 src/RimcpV3.Probe/         C# .NET 8 控制台：CLI + MCP stdio 服务 + 索引/反编译/图/有效 Def
 skills/rimworld-modding/   AI skill：SKILL.md、混合 Waylith 参考、安装说明
 examples/                  示例 workspace 配置
+tools/waylith-analysis/    Waylith 元数据/调用点分析与直接引擎编译检查工具
 RimcpV3.slnx               解决方案
 ```
 

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "rimcp_v3": {
+      "command": "C:\\path\\to\\rimcp_v3\\src\\RimcpV3.Probe\\bin\\Release\\net8.0\\RimcpV3.Probe.exe",
+      "args": [
+        "mcp",
+        "--db", "C:\\path\\to\\rimcp_v3\\data\\rimworld_base.db",
+        "--overlay", "C:\\path\\to\\rimcp_v3\\data\\rimworld_local.db",
+        "--workspace", "C:\\path\\to\\rimcp_v3\\data\\workspace.current.json"
+      ]
+    }
+  }
+}
