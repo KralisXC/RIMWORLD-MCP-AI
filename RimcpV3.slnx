@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RimcpV3.Probe/RimcpV3.Probe.csproj" />
+  </Folder>
+</Solution>

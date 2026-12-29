@@ -1,0 +1,16 @@
+{
+  "name": "example-current",
+  "notes": "Example workspace for the current RimWorld 1.7 install (game + DLCs + enabled workshop mods, excluding the optional local DebugMenu that is not indexed). Copy this file, then add/remove/reorder entries as needed. Any extra mod must already be indexed in the base catalog with build --include-mods.",
+  "activeMods": [
+    "brrainz.harmony",
+    "Ludeon.RimWorld",
+    "Ludeon.RimWorld.Royalty",
+    "Ludeon.RimWorld.Ideology",
+    "Ludeon.RimWorld.Biotech",
+    "Ludeon.RimWorld.Anomaly",
+    "Ludeon.RimWorld.Odyssey",
+    "erdelf.HumanoidAlienRaces",
+    "Solaris.RatkinRaceMod",
+    "Dubwise.DubsBadHygiene"
+  ]
+}

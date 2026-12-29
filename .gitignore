@@ -1,0 +1,15 @@
+# Build output
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# Generated catalogs / local data (recreate with pack/build)
+data/
+raw/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.log
