@@ -20,6 +20,7 @@ public static class ModDashboardServer
     private sealed class LiveState
     {
         public CatalogStore? Store;
+        public RuntimePaths Paths = null!;
         public ModsStatusReport Report = null!;
         public ModHistoryFile History = null!;
         public bool ActionRunning;
@@ -27,6 +28,16 @@ public static class ModDashboardServer
         public string? ActionTarget;
         public string? ActionMessage;
         public bool? ActionOk;
+    }
+
+    private sealed class RuntimePaths
+    {
+        public string Game { get; set; } = "";
+        public string ModsConfig { get; set; } = "";
+        public string LocalMods { get; set; } = "";
+        public string Workshop { get; set; } = "";
+        public ModStatusOptions ToOptions()
+            => new() { Game = Game, ModsConfig = ModsConfig, LocalMods = LocalMods, Workshop = Workshop };
     }
 
     private static string Now() => DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz");
@@ -51,9 +62,18 @@ public static class ModDashboardServer
         {
             Store = OpenStore(dbPath, overlayPath),
         };
+        var initial = ModStatusInspector.ResolveCurrentSources(state.Store!, options);
+        state.Paths = new RuntimePaths
+        {
+            Game = initial.GameDir,
+            ModsConfig = initial.ModsConfig,
+            LocalMods = initial.LocalMods,
+            Workshop = initial.Workshop ?? "",
+        };
+        string settingsPath = Path.Combine(Path.GetDirectoryName(dbPath) ?? Environment.CurrentDirectory, "rimcp-paths.cmd");
 
         // Initial scan; do not create history on startup (recording is manual).
-        ScanAndCache(state, options, historyPath, scanLock, gate, recordHistory: false, CancellationToken.None)
+        ScanAndCache(state, historyPath, scanLock, gate, recordHistory: false, CancellationToken.None)
             .GetAwaiter().GetResult();
 
         TcpListener? listener = null;
@@ -110,7 +130,7 @@ public static class ModDashboardServer
                 catch (OperationCanceledException) { break; }
                 try
                 {
-                    await ScanAndCache(state, options, historyPath, scanLock, gate,
+                    await ScanAndCache(state, historyPath, scanLock, gate,
                         recordHistory: false, cts.Token);
                 }
                 catch (OperationCanceledException) { break; }
@@ -129,7 +149,7 @@ public static class ModDashboardServer
                 try { client = listener.AcceptTcpClient(); }
                 catch (SocketException) { break; }
                 catch (ObjectDisposedException) { break; }
-                _ = Task.Run(() => HandleClient(client, dbPath, overlayPath, options, historyPath, state,
+                _ = Task.Run(() => HandleClient(client, dbPath, overlayPath, historyPath, settingsPath, state,
                     scanLock, gate, historyGate, intervalSeconds, cts));
             }
         }
@@ -147,7 +167,7 @@ public static class ModDashboardServer
         return 0;
     }
 
-    private static async Task<bool> ScanAndCache(LiveState state, ModStatusOptions options, string historyPath,
+    private static async Task<bool> ScanAndCache(LiveState state, string historyPath,
         SemaphoreSlim scanLock, object gate, bool recordHistory, CancellationToken ct)
     {
         await scanLock.WaitAsync(ct);
@@ -155,7 +175,7 @@ public static class ModDashboardServer
         {
             CatalogStore store;
             lock (gate) store = state.Store ?? throw new InvalidOperationException("Catalog is temporarily unavailable.");
-            var report = ModStatusInspector.Inspect(store, options);
+            var report = ModStatusInspector.Inspect(store, state.Paths.ToOptions());
             var history = ModHistoryStore.Load(historyPath);
             bool changed = false;
             if (recordHistory)
@@ -185,7 +205,12 @@ public static class ModDashboardServer
             state.ActionRunning = true;
             state.ActionKind = kind;
             state.ActionTarget = target;
-            state.ActionMessage = kind == "all" ? "正在全量重建（pack），可能需要几分钟…" : $"正在完整重建 {target}…";
+            state.ActionMessage = kind switch
+            {
+                "all" => "正在全量重建（pack），可能需要几分钟…",
+                "delete" => $"正在删除索引 {target}…",
+                _ => $"正在完整重建 {target}…",
+            };
             state.ActionOk = null;
         }
         _ = Task.Run(async () =>
@@ -216,7 +241,7 @@ public static class ModDashboardServer
         return true;
     }
 
-    private static async Task<string> RebuildAllAsync(LiveState state, ModStatusOptions options, string historyPath,
+    private static async Task<string> RebuildAllAsync(LiveState state, string historyPath,
         string dbPath, string? overlayPath, SemaphoreSlim scanLock, object gate, CancellationToken ct)
     {
         await scanLock.WaitAsync(ct);
@@ -224,7 +249,7 @@ public static class ModDashboardServer
         {
             CatalogStore old;
             lock (gate) old = state.Store ?? throw new InvalidOperationException("Catalog is unavailable.");
-            var ctx = ModStatusInspector.ResolveCurrentSources(old, options);
+            var ctx = ModStatusInspector.ResolveCurrentSources(old, state.Paths.ToOptions());
             string gameDir = ctx.GameDir;
             string modsConfig = ctx.ModsConfig;
             string localMods = ctx.LocalMods;
@@ -289,7 +314,7 @@ public static class ModDashboardServer
                 string tail = Tail(output, 600);
                 throw new InvalidOperationException($"全量重建失败（exit {exitCode}）：{tail}");
             }
-            var report = ModStatusInspector.Inspect(reopened, options);
+            var report = ModStatusInspector.Inspect(reopened, state.Paths.ToOptions());
             var history = ModHistoryStore.Load(historyPath);
             bool changed = ModHistoryStore.Apply(history, report);
             if (changed) ModHistoryStore.Save(historyPath, history);
@@ -316,7 +341,7 @@ public static class ModDashboardServer
         }
     }
 
-    private static async Task<string> RebuildSourceAsync(LiveState state, ModStatusOptions options, string historyPath,
+    private static async Task<string> RebuildSourceAsync(LiveState state, string historyPath,
         string sourceId, SemaphoreSlim scanLock, object gate, CancellationToken ct)
     {
         await scanLock.WaitAsync(ct);
@@ -324,8 +349,8 @@ public static class ModDashboardServer
         {
             CatalogStore store;
             lock (gate) store = state.Store ?? throw new InvalidOperationException("Catalog is unavailable.");
-            var res = SingleSourceRebuilder.Rebuild(store, options, sourceId);
-            var report = ModStatusInspector.Inspect(store, options);
+            var res = SingleSourceRebuilder.Rebuild(store, state.Paths.ToOptions(), sourceId);
+            var report = ModStatusInspector.Inspect(store, state.Paths.ToOptions());
             var history = ModHistoryStore.Load(historyPath);
             bool changed = ModHistoryStore.Apply(history, report);
             if (changed) ModHistoryStore.Save(historyPath, history);
@@ -343,6 +368,133 @@ public static class ModDashboardServer
         }
     }
 
+    private static async Task<string> DeleteSourceAsync(LiveState state, string historyPath, string sourceId,
+        SemaphoreSlim scanLock, object gate, CancellationToken ct)
+    {
+        await scanLock.WaitAsync(ct);
+        try
+        {
+            CatalogStore store;
+            string displayName;
+            lock (gate)
+            {
+                store = state.Store ?? throw new InvalidOperationException("Catalog is unavailable.");
+                var entry = state.Report.Mods.FirstOrDefault(m =>
+                    string.Equals(m.SourceId, sourceId, StringComparison.OrdinalIgnoreCase));
+                if (entry is not null && entry.Kind.Equals("official", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("原版 / DLC 不能删除索引，请使用重建。");
+                displayName = entry?.Name ?? sourceId;
+            }
+            var res = store.DeleteSourceFull(sourceId);
+            int symbols = res.RemovedMainSymbols + res.RemovedBaseSymbols;
+            int files = res.RemovedMainFiles + res.RemovedBaseFiles;
+            int edges = res.RemovedMainEdges + res.RemovedBaseEdges;
+            if (symbols == 0 && files == 0 && edges == 0)
+                return $"{displayName} 尚未建立索引，无需删除";
+            ModHistoryStore.RemoveSource(historyPath, sourceId);
+            store.Checkpoint();
+            var report = ModStatusInspector.Inspect(store, state.Paths.ToOptions());
+            var history = ModHistoryStore.Load(historyPath);
+            lock (gate)
+            {
+                state.Report = report;
+                state.History = history;
+            }
+            return $"已删除索引：{displayName}（符号 {symbols}，文件 {files}，边 {edges}）";
+        }
+        finally
+        {
+            scanLock.Release();
+        }
+    }
+
+    private static void WritePathsFile(string settingsPath, RuntimePaths paths)
+    {
+        var lines = new[]
+        {
+            "@echo off",
+            "set \"GAME=" + paths.Game + "\"",
+            "set \"MODS=" + paths.LocalMods + "\"",
+            "set \"WORKSHOP=" + paths.Workshop + "\"",
+            "set \"MODSCONFIG=" + paths.ModsConfig + "\"",
+        };
+        string? dir = Path.GetDirectoryName(settingsPath);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllLines(settingsPath, lines, new UTF8Encoding(false));
+    }
+
+    private static async Task<string> UpdateSettingsAsync(LiveState state, string historyPath, string settingsPath,
+        string game, string mods, string? workshop, string modsConfig,
+        SemaphoreSlim scanLock, object gate, CancellationToken ct)
+    {
+        string Clean(string value) => value.Trim().Trim('"');
+        game = Clean(game);
+        mods = Clean(mods);
+        modsConfig = Clean(modsConfig);
+        workshop = string.IsNullOrWhiteSpace(workshop) ? null : Clean(workshop);
+        if (game.Length == 0 || !Directory.Exists(game))
+            throw new InvalidOperationException("游戏目录不存在：" + game);
+        if (mods.Length == 0 || !Directory.Exists(mods))
+            throw new InvalidOperationException("本地 Mod 目录不存在：" + mods);
+        if (workshop is not null && !Directory.Exists(workshop))
+            throw new InvalidOperationException("创意工坊目录不存在：" + workshop);
+        if (modsConfig.Length == 0 || !File.Exists(modsConfig))
+            throw new InvalidOperationException("ModsConfig.xml 不存在：" + modsConfig);
+        foreach (string p in new[] { game, mods, modsConfig, workshop ?? "" })
+            if (p.Contains('"')) throw new InvalidOperationException("路径不能包含双引号。");
+
+        await scanLock.WaitAsync(ct);
+        try
+        {
+            CatalogStore store;
+            lock (gate)
+            {
+                if (state.ActionRunning) throw new InvalidOperationException("当前有重建任务在运行，请稍后再修改目录。");
+                store = state.Store ?? throw new InvalidOperationException("Catalog is unavailable.");
+            }
+            var next = new RuntimePaths
+            {
+                Game = Path.GetFullPath(game),
+                ModsConfig = Path.GetFullPath(modsConfig),
+                LocalMods = Path.GetFullPath(mods),
+                Workshop = workshop is null ? "" : Path.GetFullPath(workshop),
+            };
+            RuntimePaths old;
+            lock (gate)
+            {
+                old = state.Paths;
+                state.Paths = next;
+            }
+            ModsStatusReport report;
+            ModHistoryFile history;
+            try
+            {
+                store.SetMeta("game_dir", next.Game);
+                store.SetMeta("local_mods", next.LocalMods);
+                store.SetMeta("mods_config", next.ModsConfig);
+                store.SetMeta("workshop_root", next.Workshop);
+                report = ModStatusInspector.Inspect(store, next.ToOptions());
+                history = ModHistoryStore.Load(historyPath);
+            }
+            catch
+            {
+                lock (gate) state.Paths = old;
+                throw;
+            }
+            WritePathsFile(settingsPath, next);
+            lock (gate)
+            {
+                state.Report = report;
+                state.History = history;
+            }
+            return "目录已保存并重新扫描";
+        }
+        finally
+        {
+            scanLock.Release();
+        }
+    }
+
     private static string Tail(string text, int max)
     {
         text = text.Trim();
@@ -350,7 +502,7 @@ public static class ModDashboardServer
     }
 
     private static async Task HandleClient(TcpClient client, string dbPath, string? overlayPath,
-        ModStatusOptions options, string historyPath, LiveState state, SemaphoreSlim scanLock, object gate,
+        string historyPath, string settingsPath, LiveState state, SemaphoreSlim scanLock, object gate,
         SemaphoreSlim historyGate, int intervalSeconds, CancellationTokenSource cts)
     {
         using (client)
@@ -370,7 +522,8 @@ public static class ModDashboardServer
                 string query = q >= 0 ? target[(q + 1)..] : "";
                 bool headOnly = method == "HEAD";
                 if (method != "GET" && method != "HEAD" &&
-                    !(method == "POST" && (path == "/record" || path == "/rebuild-all" || path == "/rebuild-source")))
+                    !(method == "POST" && (path == "/record" || path == "/rebuild-all" || path == "/rebuild-source"
+                                           || path == "/delete-source" || path == "/settings")))
                 {
                     await WriteTextAsync(stream, 405, "text/plain; charset=utf-8", "method not allowed");
                     return;
@@ -382,7 +535,9 @@ public static class ModDashboardServer
                     lock (gate)
                     {
                         html = ModDashboardRenderer.RenderHtml(state.Report, state.History,
-                            intervalSeconds, historyPath, state.ActionMessage, state.ActionRunning, state.ActionOk);
+                            intervalSeconds, historyPath, state.ActionMessage, state.ActionRunning, state.ActionOk,
+                            state.Paths.Game, state.Paths.LocalMods, state.Paths.Workshop, state.Paths.ModsConfig,
+                            settingsPath);
                     }
                     await WriteTextAsync(stream, 200, "text/html; charset=utf-8", html, headOnly);
                     return;
@@ -407,7 +562,7 @@ public static class ModDashboardServer
                     bool changed;
                     try
                     {
-                        changed = await ScanAndCache(state, options, historyPath, scanLock, gate,
+                        changed = await ScanAndCache(state, historyPath, scanLock, gate,
                             recordHistory: true, cts.Token);
                     }
                     finally
@@ -425,7 +580,7 @@ public static class ModDashboardServer
                         await historyGate.WaitAsync(token);
                         try
                         {
-                            return await RebuildAllAsync(state, options, historyPath, dbPath, overlayPath,
+                            return await RebuildAllAsync(state, historyPath, dbPath, overlayPath,
                                 scanLock, gate, token);
                         }
                         finally { historyGate.Release(); }
@@ -447,13 +602,59 @@ public static class ModDashboardServer
                         await historyGate.WaitAsync(token);
                         try
                         {
-                            return await RebuildSourceAsync(state, options, historyPath, sourceId,
+                            return await RebuildSourceAsync(state, historyPath, sourceId,
                                 scanLock, gate, token);
                         }
                         finally { historyGate.Release(); }
                     }, cts.Token);
                     await WriteTextAsync(stream, started ? 200 : 409, "text/plain; charset=utf-8",
                         started ? "action:started" : "action:busy");
+                    return;
+                }
+                if (path == "/delete-source" && method == "POST")
+                {
+                    string sourceId = QueryValue(query, "sourceId") ?? "";
+                    if (string.IsNullOrWhiteSpace(sourceId))
+                    {
+                        await WriteTextAsync(stream, 400, "text/plain; charset=utf-8", "missing sourceId");
+                        return;
+                    }
+                    string targetName;
+                    lock (gate)
+                    {
+                        targetName = state.Report.Mods.FirstOrDefault(m =>
+                            string.Equals(m.SourceId, sourceId, StringComparison.OrdinalIgnoreCase))?.Name ?? sourceId;
+                    }
+                    bool started = TryStartAction(gate, state, "delete", targetName, async token =>
+                    {
+                        await historyGate.WaitAsync(token);
+                        try
+                        {
+                            return await DeleteSourceAsync(state, historyPath, sourceId,
+                                scanLock, gate, token);
+                        }
+                        finally { historyGate.Release(); }
+                    }, cts.Token);
+                    await WriteTextAsync(stream, started ? 200 : 409, "text/plain; charset=utf-8",
+                        started ? "action:started" : "action:busy");
+                    return;
+                }
+                if (path == "/settings" && method == "POST")
+                {
+                    string game = QueryValue(query, "game") ?? "";
+                    string mods = QueryValue(query, "mods") ?? "";
+                    string workshop = QueryValue(query, "workshop") ?? "";
+                    string modsConfig = QueryValue(query, "modsConfig") ?? "";
+                    try
+                    {
+                        await UpdateSettingsAsync(state, historyPath, settingsPath, game, mods, workshop, modsConfig,
+                            scanLock, gate, cts.Token);
+                        await WriteTextAsync(stream, 200, "text/plain; charset=utf-8", "settings:saved");
+                    }
+                    catch (Exception ex)
+                    {
+                        await WriteTextAsync(stream, 400, "text/plain; charset=utf-8", "settings:" + ex.Message);
+                    }
                     return;
                 }
                 if (path.StartsWith("/image/", StringComparison.Ordinal))

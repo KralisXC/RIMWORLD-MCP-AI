@@ -28,7 +28,8 @@ public static class ModDashboardRenderer
     }
 
     public static string RenderHtml(ModsStatusReport report, ModHistoryFile? history,
-        int refreshSeconds, string? historyPath, string? actionMessage, bool actionRunning, bool? actionOk)
+        int refreshSeconds, string? historyPath, string? actionMessage, bool actionRunning, bool? actionOk,
+        string gameDir, string localMods, string? workshop, string modsConfig, string settingsPath)
     {
         var sb = new StringBuilder(65536);
         sb.AppendLine("<!doctype html>");
@@ -52,6 +53,8 @@ public static class ModDashboardRenderer
         .btn { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 12px; cursor:pointer; font:inherit; }
         .btn:disabled { opacity:.55; cursor:wait; }
         .btn.mini { padding:4px 8px; font-size:12px; white-space:nowrap; }
+        .btn.danger { color:var(--bad); border-color:#fecaca; }
+        .btn.danger:hover { background:var(--badbg); }
         .btn.active { background:var(--accent); color:white; border-color:var(--accent); }
         .count { color:var(--muted); margin-left:auto; font-size:12px; }
         .tablewrap { overflow-x:auto; border-radius:10px; border:1px solid var(--line); background:var(--card); }
@@ -82,6 +85,15 @@ public static class ModDashboardRenderer
         .actionbar.ok { color:var(--ok); background:var(--okbg); border-color:#a7f3d0; }
         .actionbar.bad { color:var(--bad); background:var(--badbg); border-color:#fecaca; }
         .actions { white-space:nowrap; }
+        .actions .btn { margin:0 0 6px 0; display:block; width:100%; }
+        .settings { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:14px; }
+        .settings summary { font-size:13px; font-weight:650; color:var(--ink); }
+        .settings-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:10px; margin-top:10px; }
+        .settings-grid label { display:block; color:var(--muted); font-size:12px; }
+        .settings-grid input { width:100%; margin-top:3px; padding:7px 9px; border:1px solid var(--line); border-radius:7px; font:inherit; color:var(--ink); background:#fff; }
+        .settings-actions { display:flex; align-items:center; gap:10px; margin-top:10px; flex-wrap:wrap; }
+        .settings-msg { font-size:12px; color:var(--muted); }
+        .settings-msg.ok { color:var(--ok); } .settings-msg.bad { color:var(--bad); }
         """);
         sb.AppendLine("</style></head><body>");
         sb.AppendLine("<div class=\"head\"><h1>RimCP v3 · Mod 状态看板</h1><span id=\"live\" class=\"live wait\">连接中…</span><button id=\"record\" class=\"btn\" title=\"手动把当前状态追加到本地版本记录\">记录当前版本</button><button id=\"rebuild-all\" class=\"btn\" title=\"按当前选择的目录全量重建全部来源（pack）\">全量重建</button></div>");
@@ -90,6 +102,16 @@ public static class ModDashboardRenderer
             .Append(" · 数据库 ").Append(H(report.DbPath)).Append(report.OverlayPath is null ? "" : " + overlay " + H(report.OverlayPath))
             .Append(historyPath is null ? "" : " · 历史 " + H(historyPath))
             .Append("<br>页面只读文件；更新 Mod 文件需手动操作。点击“重建此 Mod/来源”只会完整重建该项（XML+DLL+源码），不会更新其他项；“全量重建”会重建全部并预热，可能需要几分钟。</div>").AppendLine();
+        sb.AppendLine("<details class=\"settings\"><summary>目录设置（游戏 / 本地 Mod / 创意工坊 / ModsConfig）</summary>");
+        sb.AppendLine("<div class=\"settings-grid\">");
+        sb.Append("<label>游戏目录<input id=\"set-game\" value=\"").Append(H(gameDir)).AppendLine("\"></label>");
+        sb.Append("<label>本地 Mod 目录<input id=\"set-mods\" value=\"").Append(H(localMods)).AppendLine("\"></label>");
+        sb.Append("<label>创意工坊目录（可留空）<input id=\"set-workshop\" value=\"").Append(H(workshop ?? "")).AppendLine("\"></label>");
+        sb.Append("<label>ModsConfig.xml<input id=\"set-modsconfig\" value=\"").Append(H(modsConfig)).AppendLine("\"></label>");
+        sb.AppendLine("</div>");
+        sb.AppendLine("<div class=\"settings-actions\"><button id=\"save-settings\" class=\"btn\">保存并重新扫描</button><span id=\"settings-msg\" class=\"settings-msg\"></span></div>");
+        sb.Append("<div class=\"small muted\" style=\"margin-top:6px\">保存后会写入 ").Append(H(settingsPath)).AppendLine(" 并立即重新扫描当前目录；不会修改 Mod 文件。</div>");
+        sb.AppendLine("</details>");
         sb.AppendLine("<div id=\"app\">");
         sb.Append(RenderFragment(report, history, actionMessage, actionRunning, actionOk));
         sb.AppendLine("</div>");
@@ -101,6 +123,8 @@ public static class ModDashboardRenderer
               const live = document.getElementById('live');
               const record = document.getElementById('record');
               const rebuildAll = document.getElementById('rebuild-all');
+              const saveSettings = document.getElementById('save-settings');
+              const settingsMsg = document.getElementById('settings-msg');
               const refreshMs = __REFRESH_MS__;
               let filter = 'all';
               let query = '';
@@ -146,6 +170,28 @@ public static class ModDashboardRenderer
                       const text = await res.text();
                       if (!res.ok) {
                         live.textContent = text === 'action:busy' ? '已有重建任务在运行' : ('启动失败：' + text);
+                        live.className = 'live bad';
+                        b.disabled = false;
+                      }
+                    } catch (e) {
+                      live.textContent = '启动失败';
+                      live.className = 'live bad';
+                      b.disabled = false;
+                    }
+                  });
+                }
+                for (const b of app.querySelectorAll('.delete-source')) {
+                  b.addEventListener('click', async function(){
+                    const name = b.getAttribute('data-name') || b.getAttribute('data-source');
+                    if (!confirm('从知识库中删除索引：' + name + '？\n这只删除看板/数据库里的索引，不会删除游戏或 Mod 文件。')) return;
+                    b.disabled = true;
+                    live.textContent = '正在开始删除索引…';
+                    live.className = 'live wait';
+                    try {
+                      const res = await fetch('/delete-source?sourceId=' + encodeURIComponent(b.getAttribute('data-source')), { method: 'POST' });
+                      const text = await res.text();
+                      if (!res.ok) {
+                        live.textContent = text === 'action:busy' ? '已有任务在运行' : ('启动失败：' + text);
                         live.className = 'live bad';
                         b.disabled = false;
                       }
@@ -215,6 +261,36 @@ public static class ModDashboardRenderer
                     live.textContent = '启动失败';
                     live.className = 'live bad';
                     rebuildAll.disabled = false;
+                  }
+                });
+              }
+              if (saveSettings) {
+                saveSettings.addEventListener('click', async function(){
+                  saveSettings.disabled = true;
+                  settingsMsg.textContent = '正在保存并扫描…';
+                  settingsMsg.className = 'settings-msg';
+                  const params = new URLSearchParams({
+                    game: document.getElementById('set-game').value,
+                    mods: document.getElementById('set-mods').value,
+                    workshop: document.getElementById('set-workshop').value,
+                    modsConfig: document.getElementById('set-modsconfig').value
+                  });
+                  try {
+                    const res = await fetch('/settings?' + params.toString(), { method: 'POST' });
+                    const text = await res.text();
+                    if (!res.ok) {
+                      settingsMsg.textContent = text.replace(/^settings:/, '');
+                      settingsMsg.className = 'settings-msg bad';
+                    } else {
+                      settingsMsg.textContent = '已保存并重新扫描';
+                      settingsMsg.className = 'settings-msg ok';
+                      await refresh();
+                    }
+                  } catch (e) {
+                    settingsMsg.textContent = '保存失败';
+                    settingsMsg.className = 'settings-msg bad';
+                  } finally {
+                    saveSettings.disabled = false;
                   }
                 });
               }
@@ -335,7 +411,15 @@ public static class ModDashboardRenderer
             sb.Append("</div></details></td><td class=\"actions\"><button class=\"btn mini rebuild\" data-source=\"")
                 .Append(H(m.SourceId)).Append("\"").Append(actionRunning ? " disabled" : "")
                 .Append(">").Append(m.Kind.Equals("official", StringComparison.OrdinalIgnoreCase) ? "重建此来源" : "重建此 Mod")
-                .Append("</button></td></tr>");
+                .Append("</button>");
+            if (!m.Kind.Equals("official", StringComparison.OrdinalIgnoreCase))
+            {
+                sb.Append("<button class=\"btn mini danger delete-source\" data-source=\"")
+                    .Append(H(m.SourceId)).Append("\" data-name=\"").Append(H(displayName)).Append("\"")
+                    .Append(actionRunning ? " disabled" : "")
+                    .Append(">删除索引</button>");
+            }
+            sb.Append("</td></tr>");
         }
         sb.AppendLine("</tbody></table></div>");
         return sb.ToString();

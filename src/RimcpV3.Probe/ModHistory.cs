@@ -91,6 +91,15 @@ public static class ModHistoryStore
         return changed;
     }
 
+    public static bool RemoveSource(string path, string sourceId)
+    {
+        var history = Load(path);
+        if (!history.Mods.Remove(sourceId)) return false;
+        history.UpdatedAt = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz");
+        Save(path, history);
+        return true;
+    }
+
     public static bool Apply(ModHistoryFile history, ModsStatusReport report)
     {
         bool changed = false;

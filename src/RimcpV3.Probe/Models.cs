@@ -196,6 +196,16 @@ public sealed record RevertReport(
     int RemovedLocalUpdates,
     int RemovedEdges);
 
+public sealed record DeleteSourceResult(
+    string SourceId,
+    int RemovedMainSymbols,
+    int RemovedMainFiles,
+    int RemovedMainEdges,
+    int RemovedBaseSymbols,
+    int RemovedBaseFiles,
+    int RemovedBaseEdges,
+    bool RemovedFromBase);
+
 public sealed record ModUpdateReport(
     string PackageId,
     string SourceId,

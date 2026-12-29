@@ -1492,6 +1492,133 @@ public sealed class CatalogStore : IDisposable
     /// previous base version). Keeps XML local-mod snapshots intact. Called by
     /// layered apply-base after replacing the base pack.
     /// </summary>
+    /// <summary>
+    /// Delete every indexed row for one source from the working catalog. In
+    /// layered mode this also removes the source from the base pack, because a
+    /// dashboard delete is meant to purge that Mod/source from the knowledge
+    /// base, not merely hide the local overlay override. Does not touch game or
+    /// Mod files on disk.
+    /// </summary>
+    public DeleteSourceResult DeleteSourceFull(string sourceId)
+    {
+        var codeAssemblies = GetCodeAssemblies();
+        var keptAssemblies = codeAssemblies
+            .Where(a => !a.SourceId.Equals(sourceId, StringComparison.OrdinalIgnoreCase)).ToList();
+        using var tx = _conn.BeginTransaction();
+        int removedMainEdges = 0, removedBaseEdges = 0;
+        int removedMainSymbols = 0, removedMainFiles = 0;
+        int removedBaseSymbols = 0, removedBaseFiles = 0;
+
+        var mainRefs = new List<string>();
+        using (var sel = _conn.CreateCommand())
+        {
+            sel.Transaction = tx;
+            sel.CommandText = "SELECT ref FROM main.symbols WHERE source_id=$sid;";
+            sel.Parameters.AddWithValue("$sid", sourceId);
+            using var r = sel.ExecuteReader();
+            while (r.Read()) mainRefs.Add(r.GetString(0));
+        }
+        using (var delEdge = _conn.CreateCommand())
+        {
+            delEdge.Transaction = tx;
+            delEdge.CommandText = "DELETE FROM main.edges WHERE from_ref=$ref OR to_ref=$ref;";
+            var p = delEdge.Parameters.Add("$ref", SqliteType.Text);
+            delEdge.Prepare();
+            foreach (string reference in mainRefs)
+            {
+                p.Value = reference;
+                removedMainEdges += delEdge.ExecuteNonQuery();
+            }
+        }
+        foreach (string sql in new[]
+        {
+            "DELETE FROM main.symbols_fts WHERE rowid IN (SELECT id FROM main.symbols WHERE source_id=$sid);",
+            "DELETE FROM main.symbols WHERE source_id=$sid;",
+            "DELETE FROM main.files WHERE source_id=$sid;",
+            "DELETE FROM main.sources WHERE source_id=$sid;",
+            "DELETE FROM main.local_updates WHERE source_id=$sid;",
+            "DELETE FROM main.overlay_sources WHERE source_id=$sid;",
+        })
+        {
+            using var del = _conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = sql;
+            del.Parameters.AddWithValue("$sid", sourceId);
+            int n = del.ExecuteNonQuery();
+            if (sql.Contains("symbols WHERE", StringComparison.Ordinal)) removedMainSymbols = n;
+            if (sql.Contains("files WHERE", StringComparison.Ordinal)) removedMainFiles = n;
+        }
+
+        if (_layered)
+        {
+            var baseRefs = new List<string>();
+            using (var sel = _conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = "SELECT ref FROM base.symbols WHERE source_id=$sid;";
+                sel.Parameters.AddWithValue("$sid", sourceId);
+                using var r = sel.ExecuteReader();
+                while (r.Read()) baseRefs.Add(r.GetString(0));
+            }
+            using (var delEdge = _conn.CreateCommand())
+            {
+                delEdge.Transaction = tx;
+                delEdge.CommandText = "DELETE FROM base.edges WHERE from_ref=$ref OR to_ref=$ref;";
+                var p = delEdge.Parameters.Add("$ref", SqliteType.Text);
+                delEdge.Prepare();
+                foreach (string reference in baseRefs)
+                {
+                    p.Value = reference;
+                    removedBaseEdges += delEdge.ExecuteNonQuery();
+                }
+            }
+            foreach (string sql in new[]
+            {
+                "DELETE FROM base.symbols_fts WHERE rowid IN (SELECT id FROM base.symbols WHERE source_id=$sid);",
+                "DELETE FROM base.symbols WHERE source_id=$sid;",
+                "DELETE FROM base.files WHERE source_id=$sid;",
+                "DELETE FROM base.sources WHERE source_id=$sid;",
+            })
+            {
+                using var del = _conn.CreateCommand();
+                del.Transaction = tx;
+                del.CommandText = sql;
+                del.Parameters.AddWithValue("$sid", sourceId);
+                int n = del.ExecuteNonQuery();
+                if (sql.Contains("symbols WHERE", StringComparison.Ordinal)) removedBaseSymbols = n;
+                if (sql.Contains("files WHERE", StringComparison.Ordinal)) removedBaseFiles = n;
+            }
+        }
+
+        if (keptAssemblies.Count != codeAssemblies.Count)
+        {
+            string json = JsonSerializer.Serialize(keptAssemblies,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            using var meta = _conn.CreateCommand();
+            meta.Transaction = tx;
+            meta.CommandText = """
+            INSERT INTO main.meta(key,value) VALUES('code_assemblies',$v)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+            """;
+            meta.Parameters.AddWithValue("$v", json);
+            meta.ExecuteNonQuery();
+            if (_layered)
+            {
+                using var baseMeta = _conn.CreateCommand();
+                baseMeta.Transaction = tx;
+                baseMeta.CommandText = """
+                INSERT INTO base.meta(key,value) VALUES('code_assemblies',$v)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+                """;
+                baseMeta.Parameters.AddWithValue("$v", json);
+                baseMeta.ExecuteNonQuery();
+            }
+        }
+        tx.Commit();
+        return new DeleteSourceResult(sourceId, removedMainSymbols, removedMainFiles, removedMainEdges,
+            removedBaseSymbols, removedBaseFiles, removedBaseEdges, _layered);
+    }
+
     public int ClearTypeOverrides()
     {
         if (!_layered) return 0;
