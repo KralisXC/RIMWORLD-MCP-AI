@@ -188,6 +188,43 @@ Waylith 是 RimWorld 1.7 的自研引擎（基于 BRUTAL，.NET 10）。`UnitySt
 & $exe read --db catalog.db --overlay local.db --ref "cs:Waylith!Waylith.Rendering.FrameRenderer" --out source.json
 ```
 
+## Mod 更新检测与格式检查（本地看板）
+
+`mods` 命令会扫描已收录的本地/工坊 Mod，和数据库里的快照比较，并生成自包含的 HTML 看板：
+
+```powershell
+& $exe mods --db .\data\rimworld_base.db --overlay .\data\rimworld_local.db `
+  --html .\data\mods.html --out .\data\mods.json
+```
+
+直接双击打开 `mods.html` 即可（不需要联网，也不需要额外服务）。看板会显示：
+
+- 已收录 Mod 列表、packageId、版本、当前 ModsConfig 是否启用；
+- 相对索引时是否有更新（`已是最新` / `有更新` / `目录缺失`），以及新增、修改、删除的具体文件；
+- 格式检查结果（`正常` / `警告` / `无效`）及具体原因。
+
+### 怎么识别有没有更新
+
+- 采集：`build` 会把每个 Mod 在选中 LoadFolder 下的 XML 文件哈希写入基础库；使用 `--include-mod-code` 时，也会把 `Assemblies/*.dll` 和 `Source/**/*.cs` 的哈希写入基础库。
+- 比较：`mods` 重新扫描当前磁盘上的 XML/DLL/源码，计算 SHA-256 与数据库快照比较，报告 `added` / `changed` / `deleted`，同时比对 `About.xml` 里的 `name` / `version` / `packageId`。
+- 范围：只看本地文件是否与上次索引时不同；**不访问 Steam 或任何网络**，所以它不会告诉你工坊远端是否发布了新版本，只会在文件已经下载/改动到本地后检测到变化。
+- 未用 `--include-mod-code` 构建的旧目录只比较 XML，看板会提示 Mod 代码未索引；解决办法是用该开关重新 `build`/`pack`。
+- 检测到更新后：XML 变化可用 `update-mod` 增量写入 overlay；DLL/源码或 About 结构变化需要重新 `build`/`pack`。
+
+### 怎么识别格式是否正确
+
+做的是轻量的静态结构检查，不启动游戏：
+
+- `About/About.xml` 是否存在、可解析，`packageId` 与 `name` 是否非空（`packageId` 不含空白；与索引不一致、`name`/`version` 变化会提示）；
+- `supportedVersions` 是否包含当前目标版本（例如 `1.7`）——不包含时给出警告；
+- `LoadFolders.xml` 是否存在且可解析、根元素是否为 `<loadFolders>`，选中的 LoadFolder 目录是否存在；
+- 选中目录下每个 XML 是否可解析、根是否为 `<Defs>` 或 `<Patch>`；`<Patch>` 没有 `<Operation>` 会警告；
+- 每个 `Assemblies/*.dll` 是否是合法的托管程序集；
+- 纯代码 Mod（没有 XML 但有 DLL/源码）被视为正常并注明；既无 XML 又无可索引代码时警告；
+- 有解析错误或非法程序集标记为 `invalid`，只有警告标记为 `warning`，全部通过为 `ok`。
+
+注意：这是“结构/格式”检查，不会判断 Mod 能否在游戏里正常运行、Def 字段类型是否合法、补丁目标是否存在，也不替代游戏日志。
+
 ## 仓库结构
 
 ```

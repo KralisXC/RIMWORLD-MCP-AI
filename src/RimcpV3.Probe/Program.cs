@@ -25,6 +25,7 @@ internal static class Program
                 "build" => Build(CliOptions.Parse(args)),
                 "pack" => Pack(CliOptions.Parse(args)),
                 "stats" => Stats(CliOptions.Parse(args)),
+                "mods" => ModsStatus(CliOptions.Parse(args)),
                 "sources" => Sources(CliOptions.Parse(args)),
                 "search" => Search(CliOptions.Parse(args)),
                 "read" => Read(CliOptions.Parse(args)),
@@ -58,6 +59,8 @@ internal static class Program
           pack        build + built-in batch decompile/hydrate in one command
                       --db <base.db> --game <dir> [--overlay <local.db>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--include-mods id1,id2] [--include-engine] [--include-mod-code] [--include-nested] [--include-cross-graph] [--from-dll <path>] [--out <json>]
           stats       --db <file> [--overlay <local.db>] [--out <json>]
+          mods        --db <file> [--overlay <local.db>] [--game <dir>] [--mods-config <file>] [--local-mods <dir>] [--workshop <dir>] [--html <report.html>] [--out <json>]
+                      scan indexed mods: file updates vs catalog, enabled state, format checks; optional local HTML dashboard
           sources     --db <file> [--overlay <local.db>] [--package <id>] [--out <json>]
           search      --db <file> [--overlay <local.db>] --query <text> [--limit 10] [--kind csharp|xml|field|def|patch|type] [--source <id>] [--workspace <file>] [--out <json>]
           read        --db <file> [--overlay <local.db>] --ref <symbol ref> [--out <json>]
@@ -151,6 +154,7 @@ internal static class Program
         store.SetMeta("schema", "rimcp-v3-probe-1");
         store.SetMeta("tool", "RimcpV3.Probe/0.1");
         store.SetMeta("game_dir", game);
+        store.SetMeta("local_mods", localMods);
         store.SetMeta("mods_config", modsConfig);
         store.SetMeta("workshop_root", workshop ?? string.Empty);
         store.SetMeta("built_at", DateTimeOffset.UtcNow.ToString("O"));
@@ -323,6 +327,7 @@ internal static class Program
 
         if (includeModCode)
         {
+            store.SetMeta("mod_code_indexed", "true");
             var indexedAssemblyNames = new HashSet<string>(codeAssemblies.Select(a => a.Assembly), StringComparer.OrdinalIgnoreCase);
             int modAssemblyCount = 0, modSourceFileCount = 0, skippedAssemblies = 0;
             long modSourceChars = 0;
@@ -332,6 +337,17 @@ internal static class Program
                 if (!src.Kind.Equals("local_mod", StringComparison.OrdinalIgnoreCase)
                     && !src.Kind.Equals("workshop_mod", StringComparison.OrdinalIgnoreCase)) continue;
                 var files = ModCodeCollector.Collect(src.RootPath, src.SelectedFolders);
+                // Snapshot every collected code file, including DLLs skipped below
+                // because another mod already indexed the same assembly name and
+                // source files skipped by the size limit. Update detection must
+                // compare the same file set that ModStatusInspector scans, otherwise
+                // those intentionally unindexed files look like newly added files.
+                foreach (string dllPath in files.DllPaths)
+                    allFiles.Add(new IndexedFile(src.SourceId, RelPath(src.RootPath, dllPath), dllPath,
+                        Sha256File(dllPath), new FileInfo(dllPath).Length, "dll"));
+                foreach (string csPath in files.SourceFiles)
+                    allFiles.Add(new IndexedFile(src.SourceId, RelPath(src.RootPath, csPath), csPath,
+                        Sha256File(csPath), new FileInfo(csPath).Length, "source"));
                 int indexedAsm = 0, indexedSrc = 0;
                 foreach (string dllPath in files.DllPaths)
                 {
@@ -631,6 +647,31 @@ internal static class Program
             results = hits,
         };
         Emit(result, o.Optional("out"));
+        return 0;
+    }
+
+    private static int ModsStatus(CliOptions o)
+    {
+        var sw = Stopwatch.StartNew();
+        using var store = OpenStore(o);
+        var options = new ModStatusOptions
+        {
+            Game = o.Optional("game"),
+            ModsConfig = o.Optional("mods-config"),
+            LocalMods = o.Optional("local-mods"),
+            Workshop = o.Optional("workshop"),
+        };
+        var report = ModStatusInspector.Inspect(store, options);
+        string? html = o.Optional("html");
+        if (!string.IsNullOrWhiteSpace(html))
+        {
+            string full = Path.GetFullPath(html);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, ModStatusInspector.RenderHtml(report), new UTF8Encoding(false));
+            Console.Error.WriteLine($"wrote {full}");
+        }
+        Emit(report, o.Optional("out"));
+        sw.Stop();
         return 0;
     }
 

@@ -877,11 +877,24 @@ public sealed class CatalogStore : IDisposable
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using var cmd = _conn.CreateCommand();
-        cmd.CommandText = $"SELECT rel_path,content_hash FROM {table} WHERE source_id=$sid;";
+        cmd.CommandText = $"SELECT rel_path,content_hash FROM {table} WHERE source_id=$sid AND kind='xml';";
         cmd.Parameters.AddWithValue("$sid", sourceId);
         using var r = cmd.ExecuteReader();
         while (r.Read()) map[r.GetString(0)] = r.GetString(1);
         return map;
+    }
+
+    public List<ModFileRow> GetFiles(string sourceId)
+    {
+        string table = _layered ? "temp.rimcp_merged_files" : "files";
+        var list = new List<ModFileRow>();
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = $"SELECT rel_path,content_hash,kind,full_path,bytes FROM {table} WHERE source_id=$sid ORDER BY rel_path;";
+        cmd.Parameters.AddWithValue("$sid", sourceId);
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            list.Add(new ModFileRow(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4)));
+        return list;
     }
 
     public void ApplyFileChanges(string sourceId, IReadOnlyList<string> deletedRelPaths,
